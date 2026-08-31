@@ -1,0 +1,2 @@
+"""Critical Minerals Radar tests."""
+

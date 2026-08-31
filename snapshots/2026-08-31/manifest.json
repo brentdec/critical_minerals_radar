@@ -1,0 +1,96 @@
+{
+  "counts": {
+    "project_materials": 57,
+    "project_signals": 30,
+    "project_source_links": 60,
+    "project_watch_triggers": 133,
+    "projects": 30,
+    "sources": 58
+  },
+  "created_at": "2026-08-31T14:58:01Z",
+  "files": [
+    {
+      "path": "README.md",
+      "rows": null,
+      "sha256": "a9a1005144b1cc66bad5c8cbb2e0c41a678141f978a34790b2abe0c99d2d8f97"
+    },
+    {
+      "path": "normalized/project_materials.csv",
+      "rows": 57,
+      "sha256": "ccd3f1dc95b0e2553317d514641e0a2898c7fd3c2b9b08011027781c3a7ef4dc"
+    },
+    {
+      "path": "normalized/project_signals.csv",
+      "rows": 30,
+      "sha256": "9fa88490f3088e934000bc0ef828c19b9ab0b1509cdec9a78621ac8ca437014d"
+    },
+    {
+      "path": "normalized/project_snapshots.csv",
+      "rows": 30,
+      "sha256": "c4bfc146620ee448a30ada12750378471796aeda3af8b3cede8ebff6415aa923"
+    },
+    {
+      "path": "normalized/project_source_links.csv",
+      "rows": 60,
+      "sha256": "4e9540bc59dbe806f01fec87daa0b1f9ee3ad6d76b020d92161c4a33bf5132c3"
+    },
+    {
+      "path": "normalized/project_watch_triggers.csv",
+      "rows": 133,
+      "sha256": "0154a94dc84df4ec721f0887a3cd292c029174bee28a5b92659a3f5dfeed998e"
+    },
+    {
+      "path": "normalized/projects.csv",
+      "rows": 30,
+      "sha256": "41b4244fbafc9f7d62ec72a2611294e8e6ba06c0e7c9dbd89caf59290dedbd73"
+    },
+    {
+      "path": "normalized/quality_report.json",
+      "rows": null,
+      "sha256": "c52f5fe83078cb7a38627212fad1952f3efa49fcd0da09f59a62f572b8497433"
+    },
+    {
+      "path": "normalized/sources.csv",
+      "rows": 58,
+      "sha256": "3cff14a8963579620d514a7a07571961262914749020f4564e4af5038f155237"
+    },
+    {
+      "path": "projects_seed_snapshot.csv",
+      "rows": 30,
+      "sha256": "78fe1714dfc7cf9362f6edabec667479112bbf588933939c0ff8a29b73a883fe"
+    }
+  ],
+  "normalized_schema_version": "critical-minerals-radar.normalized.v1",
+  "quality": {
+    "checks": {
+      "dates_valid": true,
+      "enum_values_valid": true,
+      "priority_formula_valid": true,
+      "project_ids_unique": true,
+      "project_ids_valid": true,
+      "required_fields_complete": true
+    },
+    "status": "ready_with_warnings",
+    "warnings": [
+      {
+        "code": "duplicate_source_roles",
+        "message": "Primary and secondary source URLs are identical.",
+        "project_id": "ashram",
+        "severity": "low"
+      },
+      {
+        "code": "operator_identity_unresolved",
+        "message": "Operator contains an uncertainty marker and needs entity-resolution review.",
+        "project_id": "sweetwater",
+        "severity": "medium"
+      }
+    ]
+  },
+  "schema_version": "critical-minerals-radar.snapshot.v1",
+  "snapshot_date": "2026-08-31",
+  "source": {
+    "path": "projects_seed_snapshot.csv",
+    "rows": 30,
+    "sha256": "78fe1714dfc7cf9362f6edabec667479112bbf588933939c0ff8a29b73a883fe"
+  }
+}

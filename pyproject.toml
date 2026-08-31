@@ -1,0 +1,18 @@
+[project]
+name = "critical-minerals-radar"
+version = "0.1.0"
+description = "Deterministic normalization and snapshot tooling for Critical Minerals Radar."
+requires-python = ">=3.11"
+
+[project.scripts]
+critical-minerals-radar = "critical_minerals_radar.__main__:main"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

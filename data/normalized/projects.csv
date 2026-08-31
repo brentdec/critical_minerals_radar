@@ -1,0 +1,31 @@
+project_id,project_name,operator,asset_type,country,region,current_stage,stage_confidence,strategic_importance,project_maturity,momentum,capital_strength,bottleneck_impact,overall_priority,last_checked_at
+angel-island,Angel Island / Clayton Valley Lithium,Century Lithium,integrated_mine_processing,US,Nevada,feasibility,high,4,3,4,2,4,68,2026-08-31
+ascend-apex,Ascend Elements Apex 1,Ascend Elements,recycling,US,Kentucky,paused,medium,4,2,1,1,4,48,2026-08-31
+ashram,Ashram Rare Earth and Fluorspar Deposit,Commerce Resources,integrated_mine_processing,Canada,Quebec,feasibility,medium,4,2,3,2,4,60,2026-08-31
+bamastar,BamaStar Graphite,South Star Battery Metals,integrated_mine_processing,US,Alabama,feasibility,medium,4,2,4,3,5,71,2026-08-31
+carolina-lithium,Carolina Lithium,Elevra Lithium,integrated_mine_processing,US,North Carolina,permitting,medium,4,3,3,3,4,68,2026-08-31
+doe-run,Doe Run Critical Minerals Project,The Doe Run Company,mine,US,Missouri,production,medium,4,5,4,4,3,81,2026-08-31
+elk-creek,Elk Creek Critical Minerals Project,NioCorp,integrated_mine_processing,US,Nebraska,construction,medium,5,4,5,3,5,88,2026-08-31
+graphite-creek,Graphite Creek,Graphite One,integrated_mine_processing,US,Alaska,permitting,high,5,3,5,4,5,88,2026-08-31
+hermosa,Hermosa Critical Minerals Project,South32,integrated_mine_processing,US,Arizona,construction,high,5,5,5,5,5,100,2026-08-31
+kings-mountain,Kings Mountain Lithium Mine,Albemarle,integrated_mine_processing,US,North Carolina,permitting,high,5,4,4,4,4,85,2026-08-31
+libby,Libby Exploration Project,Hecla Mining,mine,US,Montana,exploration,high,3,2,4,4,3,64,2026-08-31
+mactung,Mactung Tungsten Project,Fireweed Metals,integrated_mine_processing,Canada,Yukon / Northwest Territories,feasibility,high,5,3,4,3,5,80,2026-08-31
+matawinie,Matawinie Mine and Becancour Battery Materials,Nouveau Monde Graphite,integrated_mine_processing,Canada,Quebec,construction,high,5,5,5,5,5,100,2026-08-31
+mcdermitt,McDermitt Lithium,Jindalee Lithium,integrated_mine_processing,US,Oregon,exploration,high,4,2,4,2,4,64,2026-08-31
+mountain-pass,Mountain Pass and U.S. Magnetics,MP Materials,integrated_mine_processing,US,California / Texas,production,high,5,5,5,5,5,100,2026-08-31
+nechalacho,Nechalacho Rare Earths,Avalon Advanced Materials,integrated_mine_processing,Canada,Northwest Territories,feasibility,medium,5,3,4,2,5,76,2026-08-31
+nico,NICO Cobalt-Gold-Bismuth-Copper,Fortune Minerals,integrated_mine_processing,Canada,Northwest Territories / Alberta,feasibility,medium,4,3,3,2,4,64,2026-08-31
+northmet,NorthMet Project,NewRange Copper Nickel,mine,US,Minnesota,permitting,medium,4,3,2,3,4,64,2026-08-31
+pumpkin-hollow,Pumpkin Hollow Copper Project,Southwest Critical Materials / Kinterra Capital,mine,US,Nevada,restart,medium,4,4,5,4,3,81,2026-08-31
+redwood-nevada,Redwood Nevada Battery Materials Campus,Redwood Materials,recycling,US,Nevada,construction,high,5,4,4,4,5,88,2026-08-31
+resolution-copper,Resolution Copper,Rio Tinto / BHP,infrastructure,US,Arizona,permitting,high,5,3,5,5,5,92,2026-08-31
+rhyolite-ridge,Rhyolite Ridge,ioneer / Sibanye-Stillwater,integrated_mine_processing,US,Nevada,financing,high,5,4,4,4,5,88,2026-08-31
+round-top,Round Top Heavy Rare Earth and Critical Minerals,USA Rare Earth,integrated_mine_processing,US,Texas,feasibility,medium,5,3,5,4,5,88,2026-08-31
+south-west-arkansas,South West Arkansas Lithium,Smackover Lithium / Standard Lithium / Equinor,processing,US,Arkansas,financing,high,5,3,5,4,5,88,2026-08-31
+stibnite,Stibnite Gold Project,Perpetua Resources,integrated_mine_processing,US,Idaho,financing,high,5,4,5,5,5,96,2026-08-31
+sweetwater,Sweetwater Trona / Critical Minerals Project,Genesis Alkali / Sisecam?,mine,US,Wyoming,permitting,low,3,3,4,3,2,61,2026-08-31
+syrah-vidalia,Syrah Vidalia Active Anode Material Facility,Syrah Technologies,processing,US,Louisiana,production,high,5,5,4,4,5,92,2026-08-31
+tamarack,Tamarack Nickel Project,Talon Metals,integrated_mine_processing,US,Minnesota,permitting,high,5,3,4,4,5,84,2026-08-31
+thacker-pass,Thacker Pass,Lithium Americas / General Motors,integrated_mine_processing,US,Nevada,construction,high,5,5,5,5,5,100,2026-08-31
+upper-kobuk,Upper Kobuk Mineral Projects / Ambler District,Ambler Metals / Trilogy Metals,infrastructure,US,Alaska,permitting,medium,5,2,4,3,5,76,2026-08-31

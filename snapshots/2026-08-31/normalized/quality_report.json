@@ -1,0 +1,38 @@
+{
+  "as_of_date": "2026-08-31",
+  "checks": {
+    "dates_valid": true,
+    "enum_values_valid": true,
+    "priority_formula_valid": true,
+    "project_ids_unique": true,
+    "project_ids_valid": true,
+    "required_fields_complete": true
+  },
+  "counts": {
+    "project_materials": 57,
+    "project_signals": 30,
+    "project_source_links": 60,
+    "project_watch_triggers": 133,
+    "projects": 30,
+    "sources": 58
+  },
+  "normalized_schema_version": "critical-minerals-radar.normalized.v1",
+  "schema_version": "critical-minerals-radar.quality.v1",
+  "source_id": "projects_seed",
+  "source_sha256": "78fe1714dfc7cf9362f6edabec667479112bbf588933939c0ff8a29b73a883fe",
+  "status": "ready_with_warnings",
+  "warnings": [
+    {
+      "code": "duplicate_source_roles",
+      "message": "Primary and secondary source URLs are identical.",
+      "project_id": "ashram",
+      "severity": "low"
+    },
+    {
+      "code": "operator_identity_unresolved",
+      "message": "Operator contains an uncertainty marker and needs entity-resolution review.",
+      "project_id": "sweetwater",
+      "severity": "medium"
+    }
+  ]
+}

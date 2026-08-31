@@ -1,0 +1,134 @@
+project_id,ordinal,trigger
+angel-island,1,FAST-41 timetable
+angel-island,2,financing
+angel-island,3,partner/offtake
+angel-island,4,pilot plant results
+ascend-apex,1,restructuring outcome
+ascend-apex,2,new funding
+ascend-apex,3,site restart
+ascend-apex,4,customer commitments
+ashram,1,PFS/FS update
+ashram,2,Quebec support
+ashram,3,processor/offtake
+ashram,4,financing
+bamastar,1,PEA/FS progress
+bamastar,2,Mobile processing site
+bamastar,3,offtake
+bamastar,4,commercial sales
+bamastar,5,financing
+carolina-lithium,1,local approvals
+carolina-lithium,2,litigation
+carolina-lithium,3,financing
+carolina-lithium,4,customer agreements
+doe-run,1,land exchange
+doe-run,2,demonstration plant results
+doe-run,3,production mix
+doe-run,4,tailings permits
+elk-creek,1,project finance
+elk-creek,2,EXIM process
+elk-creek,3,Traxys/offtake changes
+elk-creek,4,permit status
+elk-creek,5,mine portal progress
+graphite-creek,1,FAST-41 timetable
+graphite-creek,2,feasibility study
+graphite-creek,3,anode plant site
+graphite-creek,4,financing
+graphite-creek,5,offtake
+hermosa,1,federal decision record
+hermosa,2,construction progress
+hermosa,3,Clark battery manganese path
+hermosa,4,cost updates
+kings-mountain,1,state/local permitting
+kings-mountain,2,mine restart timing
+kings-mountain,3,DOE/DOD funding changes
+kings-mountain,4,community conditions
+libby,1,exploration results
+libby,2,mine-plan decision
+libby,3,community/litigation
+libby,4,resource update
+mactung,1,feasibility results
+mactung,2,permitting
+mactung,3,Canada/U.S. funding
+mactung,4,FID
+mactung,5,offtake
+matawinie,1,construction progress
+matawinie,2,Canada offtake finalization
+matawinie,3,Panasonic/GM qualification
+matawinie,4,financing drawdowns
+mcdermitt,1,exploration results
+mcdermitt,2,state permits
+mcdermitt,3,PFS progress
+mcdermitt,4,opposition
+mcdermitt,5,ownership/capital
+mountain-pass,1,10X facility construction
+mountain-pass,2,DOD offtake
+mountain-pass,3,HREE separation
+mountain-pass,4,magnet production ramp
+nechalacho,1,NRCan funding decision
+nechalacho,2,processing partner
+nechalacho,3,road/logistics
+nechalacho,4,economic study
+nechalacho,5,indigenous agreements
+nico,1,updated feasibility
+nico,2,government funding
+nico,3,refinery site
+nico,4,offtake
+nico,5,construction decision
+northmet,1,permit remand/resolution
+northmet,2,ownership
+northmet,3,financing
+northmet,4,tribal/environmental litigation
+pumpkin-hollow,1,restart confirmation
+pumpkin-hollow,2,EXIM support
+pumpkin-hollow,3,operating performance
+pumpkin-hollow,4,contractor readiness
+redwood-nevada,1,loan close/drawdowns
+redwood-nevada,2,customer contracts
+redwood-nevada,3,production ramp
+redwood-nevada,4,feedstock availability
+resolution-copper,1,Supreme Court/litigation
+resolution-copper,2,EIS
+resolution-copper,3,tribal consultation
+resolution-copper,4,mine-plan approvals
+rhyolite-ridge,1,final investment decision
+rhyolite-ridge,2,JV closing
+rhyolite-ridge,3,construction start
+rhyolite-ridge,4,protected species litigation
+round-top,1,deal close
+round-top,2,state/federal grants
+round-top,3,technical report
+round-top,4,separation facility
+round-top,5,offtake
+south-west-arkansas,1,FID
+south-west-arkansas,2,EPCC/EPCM contracts
+south-west-arkansas,3,offtake
+south-west-arkansas,4,DLE performance
+south-west-arkansas,5,construction start
+stibnite,1,final investment decision
+stibnite,2,drawdown conditions
+stibnite,3,construction start
+stibnite,4,litigation
+stibnite,5,gold hedge economics
+sweetwater,1,operator confirmation
+sweetwater,2,mineral scope
+sweetwater,3,permit timetable
+sweetwater,4,project economics
+syrah-vidalia,1,utilization rates
+syrah-vidalia,2,feedstock security
+syrah-vidalia,3,customer contracts
+syrah-vidalia,4,expansion FID
+syrah-vidalia,5,loan compliance
+tamarack,1,mine-plan changes
+tamarack,2,Minnesota permits
+tamarack,3,processing plant progress
+tamarack,4,Tesla terms
+tamarack,5,community litigation
+thacker-pass,1,DOE loan drawdowns
+thacker-pass,2,construction progress
+thacker-pass,3,cost or schedule changes
+thacker-pass,4,GM/JV changes
+upper-kobuk,1,road permits
+upper-kobuk,2,litigation
+upper-kobuk,3,federal equity
+upper-kobuk,4,exploration results
+upper-kobuk,5,indigenous/community positions

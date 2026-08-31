@@ -4,6 +4,11 @@ As-of date: 2026-08-31
 
 ## Core Tables
 
+The file-backed v1 implementation of these logical tables is documented in
+[`docs/normalization_contract.md`](./docs/normalization_contract.md). Multi-value materials, source links, and watch
+triggers are stored as child tables rather than semicolon-delimited values. The original seed CSV remains preserved as
+source evidence.
+
 ### `projects`
 
 One row per tracked mine, refinery, processing facility, recycling facility, or enabling infrastructure project.
@@ -99,4 +104,3 @@ Additional states:
 5. Create a fresh `project_snapshots` batch.
 6. Rank events by severity, bottleneck impact, and strategic importance.
 7. Generate the weekly issue with analyst review.
-
