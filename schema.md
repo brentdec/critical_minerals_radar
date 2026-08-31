@@ -1,0 +1,102 @@
+# Data Model
+
+As-of date: 2026-08-31
+
+## Core Tables
+
+### `projects`
+
+One row per tracked mine, refinery, processing facility, recycling facility, or enabling infrastructure project.
+
+| Field | Type | Notes |
+|---|---:|---|
+| `project_id` | text | Stable slug, never reused. |
+| `project_name` | text | Public project name. |
+| `operator` | text | Current lead sponsor or operator. |
+| `asset_type` | enum | `mine`, `processing`, `integrated_mine_processing`, `recycling`, `infrastructure`. |
+| `country` | enum | `US`, `Canada`, `Mexico`. |
+| `region` | text | State, province, or territory. |
+| `primary_materials` | array | Normalized critical materials. |
+| `current_stage` | enum | `exploration`, `feasibility`, `permitting`, `financing`, `construction`, `production`, `restart`, `paused`. |
+| `stage_confidence` | enum | `high`, `medium`, `low`. |
+| `strategic_importance` | integer | 1-5 score. |
+| `project_maturity` | integer | 1-5 score. |
+| `momentum` | integer | 1-5 score. |
+| `capital_strength` | integer | 1-5 score. |
+| `bottleneck_impact` | integer | 1-5 score. |
+| `overall_priority` | integer | 1-100 derived score. |
+| `source_url_primary` | text | Highest-authority source used for baseline. |
+| `source_url_secondary` | text | Company or corroborating source. |
+| `last_checked_at` | date | Date the row was reviewed. |
+
+### `project_events`
+
+Append-only material changes.
+
+| Field | Type | Notes |
+|---|---:|---|
+| `event_id` | text | Stable event slug. |
+| `project_id` | text | Foreign key to `projects`. |
+| `event_date` | date | Date of announcement or filing. |
+| `detected_at` | timestamp | Time the system detected it. |
+| `event_type` | enum | From the taxonomy. |
+| `direction` | enum | `positive`, `negative`, `mixed`, `neutral`. |
+| `severity` | integer | 1-5 materiality score. |
+| `stage_before` | enum | Nullable when unknown. |
+| `stage_after` | enum | Nullable when unchanged. |
+| `summary` | text | Analyst-readable event summary. |
+| `why_it_matters` | text | Commercial or strategic implication. |
+| `source_url` | text | Direct source. |
+| `source_tier` | enum | `government`, `company`, `filing`, `technical_report`, `trade_press`, `local_press`. |
+| `confidence` | enum | `high`, `medium`, `low`. |
+
+### `project_snapshots`
+
+Immutable longitudinal record. Every row is a time-stamped copy of the project state as known on that date.
+
+| Field | Type | Notes |
+|---|---:|---|
+| `snapshot_id` | text | `YYYY-MM-DD:project_id`. |
+| `snapshot_date` | date | Snapshot date. |
+| `project_id` | text | Foreign key to `projects`. |
+| `stage` | enum | Stage at snapshot date. |
+| `scores_json` | json | Five scoring dimensions plus total. |
+| `known_bottlenecks_json` | json | Current constraints. |
+| `latest_event_id` | text | Most recent material event. |
+| `row_hash` | text | Hash of canonical state for diffing. |
+
+### `sources`
+
+Source registry and monitoring metadata.
+
+| Field | Type | Notes |
+|---|---:|---|
+| `source_id` | text | Stable slug. |
+| `source_type` | enum | `federal_dashboard`, `agency_page`, `company_newsroom`, `filing_feed`, `technical_report`, `permit_page`, `local_news`. |
+| `owner` | text | Agency, company, exchange, or publisher. |
+| `url` | text | Canonical URL. |
+| `refresh_cadence` | enum | `daily`, `weekly`, `monthly`, `event_driven`. |
+| `parser_strategy` | enum | `html`, `rss`, `pdf`, `sec`, `sedar`, `manual_review`. |
+| `reliability` | integer | 1-5. |
+
+## Stage Model
+
+Stages are intentionally coarse so that changes are explainable:
+
+`exploration -> feasibility -> permitting -> financing -> construction -> production`
+
+Additional states:
+
+- `restart`: prior-producing or substantially built asset seeking recommissioning.
+- `paused`: material halt caused by financing, legal, permitting, operational, or ownership distress.
+
+## Issue Generation Flow
+
+1. Ingest or manually review authoritative sources.
+2. Detect candidate changes against the latest snapshot.
+3. Promote material changes into `project_events`.
+4. Re-score affected projects.
+5. Create a fresh `project_snapshots` batch.
+6. Rank events by severity, bottleneck impact, and strategic importance.
+7. Generate the weekly issue with analyst review.
+
