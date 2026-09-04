@@ -50,3 +50,12 @@ An event belongs in the Radar if it changes at least one of these:
 4. Bottleneck: permitting, infrastructure, processing, litigation, community, or execution risk changed.
 5. Strategic relevance: the project became more or less important to North American supply-chain security.
 
+## Analyst Decision Contract
+
+A source-content change is only a candidate. Promotion to `project_events` requires an analyst to record the event date,
+taxonomy type, direction, severity, summary, strategic implication, confidence, optional stage transition, and any score
+changes. Both prior and current archived source bodies must pass checksum verification before acceptance.
+
+Candidate evidence and analyst decisions are immutable, separate records. A rejected candidate remains auditable and
+cannot be silently reclassified; a conflicting follow-up requires a new source transition and candidate.
+

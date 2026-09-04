@@ -1,0 +1,23 @@
+{
+  "archive_path": "src-126c7397766953e1/dec236ffd454db15dd781c3168bfbeadf7dff05e624bbbd70460ce8b2c4c9ec5.html",
+  "change_kind": "baseline",
+  "content_length": 33494,
+  "content_sha256": "dec236ffd454db15dd781c3168bfbeadf7dff05e624bbbd70460ce8b2c4c9ec5",
+  "content_type": "text/html;charset=utf-8",
+  "etag": "",
+  "exact_content_changed": false,
+  "fetch_id": "fetch-65e7484a5bb949a0a6968d3d",
+  "fetched_at": "2026-08-31T19:07:02Z",
+  "final_url": "https://www.canada.ca/en/privy-council/major-projects-office/projects/national/nouveau-monde.html",
+  "http_status": 200,
+  "last_modified": "Mon, 31 Aug 2026 15:27:19 GMT",
+  "previous_fetch_id": "",
+  "previous_semantic_sha256": "",
+  "project_id": "matawinie",
+  "requested_url": "https://www.canada.ca/en/privy-council/major-projects-office/projects/national/nouveau-monde.html",
+  "schema_version": "critical-minerals-radar.source-fetch.v1",
+  "semantic_character_count": 6706,
+  "semantic_sha256": "c92b4a4b6d456b8c9f3eee60c63aceadf2428409fca1bf3ddc43b299a2092678",
+  "source_id": "src-126c7397766953e1",
+  "status": "success"
+}

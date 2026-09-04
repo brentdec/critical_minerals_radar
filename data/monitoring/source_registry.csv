@@ -1,0 +1,6 @@
+source_id,project_id,source_type,owner,url,refresh_cadence,parser_strategy,reliability,active
+src-c1b386507420e473,graphite-creek,agency_page,Federal Permitting Improvement Steering Council,https://www.permitting.gov/newsroom/success-stories/project-spotlight-graphite-creek-project,weekly,html,5,true
+src-2cd703b1f0c8037b,hermosa,company_project_page,South32 Hermosa,https://south32hermosa.com/en_US/,weekly,html,4,true
+src-126c7397766953e1,matawinie,agency_page,Government of Canada Major Projects Office,https://www.canada.ca/en/privy-council/major-projects-office/projects/national/nouveau-monde.html,weekly,html,5,true
+src-b3222625f0946b71,stibnite,company_project_page,Perpetua Resources,https://perpetuaresources.com/project/,weekly,html,4,true
+src-6e697108a315aac1,thacker-pass,agency_page,U.S. Department of Energy,https://www.energy.gov/articles/department-energy-restructures-lithium-americas-deal-protect-taxpayers-and-onshore,daily,html,5,true

@@ -1,0 +1,2 @@
+# Archived responses are exact-byte evidence, not editable source text.
+artifacts/source_archive/** -diff -text

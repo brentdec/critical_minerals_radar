@@ -1,0 +1,126 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Critical Minerals Radar</title>
+  <link rel="stylesheet" href="{% static 'common/home.css' %}">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="{% url 'home' %}" aria-label="Critical Minerals Radar home">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>Critical Minerals Radar</span>
+    </a>
+    <nav aria-label="Service links">
+      <a href="{% url 'healthz' %}">Health</a>
+      <a href="{% url 'readyz' %}">Readiness</a>
+      <a class="button button-small" href="{% url 'admin:index' %}">Admin</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">North American supply-chain intelligence</p>
+        <h1>Track the projects that can change critical-mineral supply.</h1>
+        <p class="lede">
+          A provenance-first view of permitting, financing, construction, and production milestones across the
+          continent's strategic mineral projects.
+        </p>
+      </div>
+      <div class="system-state {% if not database_ready %}system-state-error{% endif %}">
+        <span class="status-dot" aria-hidden="true"></span>
+        {% if database_ready %}Database connected{% else %}Database setup required{% endif %}
+      </div>
+    </section>
+
+    {% if database_ready %}
+      <section class="metrics" aria-label="Radar summary">
+        <article>
+          <span class="metric-value">{{ project_count }}</span>
+          <span class="metric-label">Tracked projects</span>
+        </article>
+        <article>
+          <span class="metric-value">{{ high_priority_count }}</span>
+          <span class="metric-label">Priority 80+</span>
+        </article>
+        <article>
+          <span class="metric-value">{{ monitor_count }}</span>
+          <span class="metric-label">Active monitors</span>
+        </article>
+        <article>
+          <span class="metric-value">{{ pending_candidate_count }}</span>
+          <span class="metric-label">Awaiting review</span>
+        </article>
+      </section>
+
+      <section class="content-grid">
+        <article class="panel priority-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Seed universe</p>
+              <h2>Highest-priority projects</h2>
+            </div>
+            <span class="subtle">Current scores</span>
+          </div>
+          {% if top_projects %}
+            <ol class="project-list">
+              {% for project in top_projects %}
+                <li>
+                  <div>
+                    <strong>{{ project.project_name }}</strong>
+                    <span>{{ project.operator }} · {{ project.region }}, {{ project.country }}</span>
+                  </div>
+                  <div class="project-score" aria-label="Priority score {{ project.overall_priority }}">
+                    {{ project.overall_priority }}
+                  </div>
+                </li>
+              {% endfor %}
+            </ol>
+          {% else %}
+            <p class="empty-state">Run <code>python manage.py bootstrap_data</code> to load the preserved universe.</p>
+          {% endif %}
+        </article>
+
+        <aside class="panel operations-panel">
+          <p class="eyebrow">Evidence ledger</p>
+          <h2>Operational status</h2>
+          <dl>
+            <div>
+              <dt>Source observations</dt>
+              <dd>{{ fetch_count }}</dd>
+            </div>
+            <div>
+              <dt>Accepted events</dt>
+              <dd>{{ event_count }}</dd>
+            </div>
+            <div>
+              <dt>Latest snapshot</dt>
+              <dd>{{ latest_snapshot_date|date:"M j, Y"|default:"—" }}</dd>
+            </div>
+            <div>
+              <dt>Latest source check</dt>
+              <dd>{{ latest_fetch_at|date:"M j, Y, g:i A T"|default:"—" }}</dd>
+            </div>
+          </dl>
+          <a class="button" href="{% url 'admin:index' %}">Open analyst admin</a>
+        </aside>
+      </section>
+    {% else %}
+      <section class="setup-card">
+        <p class="eyebrow">One-time setup</p>
+        <h2>Initialize the local database</h2>
+        <pre><code>python manage.py bootstrap_dev</code></pre>
+        <p>This applies migrations, imports the preserved baseline, and verifies evidence integrity.</p>
+      </section>
+    {% endif %}
+  </main>
+
+  <footer>
+    <span>Critical Minerals Radar</span>
+    <span>Evidence first. Changes over headlines.</span>
+  </footer>
+</body>
+</html>

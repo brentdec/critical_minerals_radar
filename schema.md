@@ -83,6 +83,32 @@ Source registry and monitoring metadata.
 | `refresh_cadence` | enum | `daily`, `weekly`, `monthly`, `event_driven`. |
 | `parser_strategy` | enum | `html`, `rss`, `pdf`, `sec`, `sedar`, `manual_review`. |
 | `reliability` | integer | 1-5. |
+| `active` | boolean | Whether the source is currently scheduled for monitoring. |
+
+### `source_fetches`
+
+Append-only observations of exact source responses.
+
+| Field | Type | Notes |
+|---|---:|---|
+| `fetch_id` | text | Stable identity from source, fetch time, and exact hash. |
+| `source_id` | text | Foreign key to the monitored source registry. |
+| `fetched_at` | timestamp | UTC observation time. |
+| `content_sha256` | text | SHA-256 of exact response bytes. |
+| `semantic_sha256` | text | SHA-256 of normalized visible content. |
+| `archive_path` | text | Content-addressed evidence path. |
+| `previous_fetch_id` | text | Prior successful observation for comparison. |
+| `change_kind` | enum | `baseline`, `unchanged`, or `changed`. |
+
+### `candidate_events`
+
+Immutable machine-created transitions awaiting analyst review. Candidate identity binds the source and the prior/current
+semantic hashes. Analyst decisions are stored separately so candidate evidence is never mutated.
+
+### `candidate_decisions`
+
+One immutable `accepted` or `rejected` decision per candidate, attributed to a reviewer and bound to verified evidence.
+Accepted decisions link to exactly one append-only `project_event`.
 
 ## Stage Model
 
@@ -104,3 +130,16 @@ Additional states:
 5. Create a fresh `project_snapshots` batch.
 6. Rank events by severity, bottleneck impact, and strategic importance.
 7. Generate the weekly issue with analyst review.
+
+The implemented file-backed monitoring and event contracts are described in
+[`docs/source_monitoring.md`](./docs/source_monitoring.md).
+
+## Django Projection
+
+The relational implementation lives in `apps/projects`, `apps/ingestion`, and `apps/events`. Stable file identifiers
+are primary keys in Django, ordered multi-value fields remain child rows, and evidence-ledger records reject conflicting
+reimports. The preserved 2026-08-31 snapshot is imported into `ProjectSnapshot` with its manifest checksum and source
+path, so every relational row retains its file-level provenance.
+
+See [`docs/django_infrastructure.md`](./docs/django_infrastructure.md) for application boundaries, bootstrap order, and
+runtime operations.

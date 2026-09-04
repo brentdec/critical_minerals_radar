@@ -211,7 +211,7 @@ def normalize_seed(source_path: Path | str, *, as_of_date: dt.date | None = None
 
         score_values = {key: _score(row[key], key, line_number) for key in _score_dimension_names()}
         overall_priority = _integer(row["overall_priority"], "overall_priority", line_number, minimum=1, maximum=100)
-        calculated_priority = _priority_score(score_values)
+        calculated_priority = calculate_priority_score(score_values)
         if overall_priority != calculated_priority:
             raise NormalizationError(
                 f"Line {line_number} project {project_id!r} has priority {overall_priority}; "
@@ -422,7 +422,7 @@ def create_snapshot(universe: NormalizedUniverse, snapshot_root: Path | str, sna
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "normalized_schema_version": NORMALIZED_SCHEMA_VERSION,
         "snapshot_date": snapshot_date.isoformat(),
-        "created_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "created_at": dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "source": {
             "path": source_relative,
             "sha256": universe.source_sha256,
@@ -505,7 +505,9 @@ def _score_dimension_names() -> tuple[str, ...]:
     return ("strategic_importance", "project_maturity", "momentum", "capital_strength", "bottleneck_impact")
 
 
-def _priority_score(scores: dict[str, int]) -> int:
+def calculate_priority_score(scores: dict[str, int]) -> int:
+    """Calculate the documented v1 project priority score."""
+
     weighted = (
         scores["strategic_importance"] * 0.25
         + scores["project_maturity"] * 0.20

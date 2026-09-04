@@ -16,12 +16,43 @@ The starter package contains:
 
 - [Data Model](./schema.md): canonical entities, event tables, snapshots, and issue-generation flow.
 - [Normalization Contract](./docs/normalization_contract.md): deterministic grains, validation, and snapshot rules.
+- [Source Monitoring](./docs/source_monitoring.md): live evidence archive, change detection, analyst decisions, and events.
 - [Signal Taxonomy](./event_taxonomy.md): event categories, directionality, severity, and examples.
 - [Source Architecture](./source_architecture.md): authoritative source hierarchy and collection cadence.
 - [Scoring Model](./scoring_model.md): transparent v1 scoring dimensions.
 - [Seed Projects CSV](./data/projects_seed.csv): initial 30-project universe.
 - [Day-One Snapshot](./snapshots/2026-08-31/projects_seed_snapshot.csv): immutable baseline snapshot.
 - [Issue #1 Draft](./issues/critical_minerals_radar_issue_001.md): generated editorial output from the seed universe.
+
+## Django Foundation
+
+The repository now includes a Django service that projects the preserved file contracts into queryable relational
+models. The CSV/JSON archive remains the evidence layer; Django imports it transactionally and refuses conflicting
+replays of fetches, candidate events, decisions, accepted events, or snapshots.
+
+For a zero-setup local environment, use SQLite:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python manage.py bootstrap_dev
+python manage.py runserver 8002
+```
+
+The operational landing page is available at `http://127.0.0.1:8002/`, the admin at `/admin/`, liveness at `/healthz/`,
+and database readiness at `/readyz/`. Create an admin account with `python manage.py createsuperuser` when needed.
+
+For PostgreSQL-backed local development:
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+Docker uses ports `8002` for Django and `5434` for PostgreSQL by default to avoid the local ports used by the Insider
+and Coastal Capital templates. See [Django Infrastructure](./docs/django_infrastructure.md) for the model boundaries,
+bootstrap contract, configuration, and operating commands.
 
 ## Normalize And Verify
 
@@ -31,7 +62,11 @@ The source seed remains unchanged in `data/projects_seed.csv`. Reproducible cano
 ```bash
 python3 -m critical_minerals_radar normalize --snapshot-date 2026-08-31
 python3 -m critical_minerals_radar check --as-of 2026-08-31 --snapshot-dir snapshots/2026-08-31
-python3 -m unittest discover -s tests -v
+python3 -m critical_minerals_radar monitor-sources
+python3 -m critical_minerals_radar audit-monitoring
+python3 -m pytest -q
+python3 manage.py bootstrap_data --dry-run
+python3 manage.py doctor
 ```
 
 ## Product Boundary
@@ -45,8 +80,7 @@ The useful question is not "what projects exist?" It is:
 
 ## Near-Term Build Order
 
-1. Add source monitors for federal permitting dashboards, DOE/LPO/DOD/EXIM funding pages, company newsrooms, technical reports, and securities filings.
-2. Convert source updates into scored project events.
-3. Generate weekly issue drafts from project deltas.
-4. Add analyst review, corrections, and provenance before publishing.
-
+1. Operate the five-project monitoring pilot and review the first real semantic change.
+2. Extend authoritative monitors across the remaining high-priority projects.
+3. Generate weekly issue drafts from accepted project events and snapshot deltas.
+4. Add publication review, corrections, and delivery controls.

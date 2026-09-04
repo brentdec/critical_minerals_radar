@@ -1,0 +1,23 @@
+{
+  "archive_path": "src-2cd703b1f0c8037b/84e2eae2c8ee07c28157642f87a482013f9de4de00b977873727a9d2fd392632.html",
+  "change_kind": "baseline",
+  "content_length": 143912,
+  "content_sha256": "84e2eae2c8ee07c28157642f87a482013f9de4de00b977873727a9d2fd392632",
+  "content_type": "text/html; charset=utf-8",
+  "etag": "",
+  "exact_content_changed": false,
+  "fetch_id": "fetch-31ce3a351381dfd7e446c76c",
+  "fetched_at": "2026-08-31T19:09:45Z",
+  "final_url": "https://www.south32hermosa.com/en_us",
+  "http_status": 200,
+  "last_modified": "Mon, 31 Aug 2026 16:49:25 GMT",
+  "previous_fetch_id": "",
+  "previous_semantic_sha256": "",
+  "project_id": "hermosa",
+  "requested_url": "https://south32hermosa.com/en_US/",
+  "schema_version": "critical-minerals-radar.source-fetch.v1",
+  "semantic_character_count": 7534,
+  "semantic_sha256": "2701c6013431c4ca84f96826248edf86094399cbf8efd5f38193f97d0222fef9",
+  "source_id": "src-2cd703b1f0c8037b",
+  "status": "success"
+}

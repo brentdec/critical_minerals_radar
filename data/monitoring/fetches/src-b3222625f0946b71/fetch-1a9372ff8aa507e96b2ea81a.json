@@ -1,0 +1,23 @@
+{
+  "archive_path": "src-b3222625f0946b71/e0495fd35489302f96d9019e606bdde0aeef04c34d27a09a3116be7162c1deae.html",
+  "change_kind": "baseline",
+  "content_length": 468005,
+  "content_sha256": "e0495fd35489302f96d9019e606bdde0aeef04c34d27a09a3116be7162c1deae",
+  "content_type": "text/html; charset=UTF-8",
+  "etag": "",
+  "exact_content_changed": false,
+  "fetch_id": "fetch-1a9372ff8aa507e96b2ea81a",
+  "fetched_at": "2026-08-31T19:07:02Z",
+  "final_url": "https://perpetuaresources.com/project/",
+  "http_status": 200,
+  "last_modified": "",
+  "previous_fetch_id": "",
+  "previous_semantic_sha256": "",
+  "project_id": "stibnite",
+  "requested_url": "https://perpetuaresources.com/project/",
+  "schema_version": "critical-minerals-radar.source-fetch.v1",
+  "semantic_character_count": 10546,
+  "semantic_sha256": "23cdcd133e2796ec9ecd19a3888ecd44025137c10a4e6aaf37cee8835e4bb69d",
+  "source_id": "src-b3222625f0946b71",
+  "status": "success"
+}

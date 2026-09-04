@@ -3,16 +3,31 @@ name = "critical-minerals-radar"
 version = "0.1.0"
 description = "Deterministic normalization and snapshot tooling for Critical Minerals Radar."
 requires-python = ">=3.11"
+dependencies = [
+    "Django>=5.2.17,<5.3",
+    "gunicorn>=23.0,<24",
+    "psycopg[binary]>=3.2,<4",
+    "whitenoise>=6.9,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.4,<9",
+    "pytest-django>=4.11,<5",
+    "ruff>=0.12,<1",
+]
 
 [project.scripts]
 critical-minerals-radar = "critical_minerals_radar.__main__:main"
 
 [tool.ruff]
 line-length = 120
+extend-exclude = ["*/migrations/*", "*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
+DJANGO_SETTINGS_MODULE = "config.settings"
+python_files = ["test_*.py"]

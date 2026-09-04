@@ -1,0 +1,23 @@
+{
+  "archive_path": "src-c1b386507420e473/bc7d46694774c84b141178925aef60b31602e67fe4399b1db8a5ce78b21c2332.html",
+  "change_kind": "unchanged",
+  "content_length": 47210,
+  "content_sha256": "bc7d46694774c84b141178925aef60b31602e67fe4399b1db8a5ce78b21c2332",
+  "content_type": "text/html; charset=UTF-8",
+  "etag": "\"1787756023\"",
+  "exact_content_changed": false,
+  "fetch_id": "fetch-cc216b59d035790fafb9234d",
+  "fetched_at": "2026-08-31T19:15:06Z",
+  "final_url": "https://www.permitting.gov/newsroom/success-stories/project-spotlight-graphite-creek-project",
+  "http_status": 200,
+  "last_modified": "Wed, 26 Aug 2026 14:53:43 GMT",
+  "previous_fetch_id": "fetch-1f8d68032627b936bc2a1954",
+  "previous_semantic_sha256": "6f1ee925442c0cf164e3e9e05a07b13a10106b0d87fa685c1a691c95c3353bd8",
+  "project_id": "graphite-creek",
+  "requested_url": "https://www.permitting.gov/newsroom/success-stories/project-spotlight-graphite-creek-project",
+  "schema_version": "critical-minerals-radar.source-fetch.v1",
+  "semantic_character_count": 4917,
+  "semantic_sha256": "6f1ee925442c0cf164e3e9e05a07b13a10106b0d87fa685c1a691c95c3353bd8",
+  "source_id": "src-c1b386507420e473",
+  "status": "success"
+}

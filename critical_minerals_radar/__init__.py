@@ -5,6 +5,7 @@ from .normalization import (
     SNAPSHOT_SCHEMA_VERSION,
     NormalizationError,
     SnapshotIntegrityError,
+    calculate_priority_score,
     create_snapshot,
     normalize_seed,
     verify_normalized_universe,
@@ -17,10 +18,10 @@ __all__ = [
     "SNAPSHOT_SCHEMA_VERSION",
     "NormalizationError",
     "SnapshotIntegrityError",
+    "calculate_priority_score",
     "create_snapshot",
     "normalize_seed",
     "verify_normalized_universe",
     "verify_snapshot",
     "write_normalized_universe",
 ]
-

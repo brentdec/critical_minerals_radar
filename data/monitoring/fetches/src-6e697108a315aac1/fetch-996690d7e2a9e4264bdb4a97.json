@@ -1,0 +1,23 @@
+{
+  "archive_path": "src-6e697108a315aac1/80bc3d47b36bc40529d031ac0503591d636f61570df3571b8141132937f5f4fc.html",
+  "change_kind": "unchanged",
+  "content_length": 120274,
+  "content_sha256": "80bc3d47b36bc40529d031ac0503591d636f61570df3571b8141132937f5f4fc",
+  "content_type": "text/html; charset=utf-8",
+  "etag": "W/\"1788203225:dtagent10341260622154106Gjdi\"",
+  "exact_content_changed": false,
+  "fetch_id": "fetch-996690d7e2a9e4264bdb4a97",
+  "fetched_at": "2026-08-31T19:09:45Z",
+  "final_url": "https://www.energy.gov/articles/department-energy-restructures-lithium-americas-deal-protect-taxpayers-and-onshore",
+  "http_status": 200,
+  "last_modified": "Mon, 31 Aug 2026 19:07:04 GMT",
+  "previous_fetch_id": "fetch-0eaccc3aa2584fba1c06dc22",
+  "previous_semantic_sha256": "d4c11a237818e6f0c602cd7a7afecf39968e380e5ff72333c2c2f9c6264c0bcb",
+  "project_id": "thacker-pass",
+  "requested_url": "https://www.energy.gov/articles/department-energy-restructures-lithium-americas-deal-protect-taxpayers-and-onshore",
+  "schema_version": "critical-minerals-radar.source-fetch.v1",
+  "semantic_character_count": 8210,
+  "semantic_sha256": "d4c11a237818e6f0c602cd7a7afecf39968e380e5ff72333c2c2f9c6264c0bcb",
+  "source_id": "src-6e697108a315aac1",
+  "status": "success"
+}

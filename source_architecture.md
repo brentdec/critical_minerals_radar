@@ -52,3 +52,12 @@ High-value keywords:
 
 - `Record of Decision`, `FONSI`, `final environmental impact statement`, `FAST-41`, `conditional commitment`, `loan`, `grant`, `Defense Production Act`, `EXIM`, `offtake`, `take-or-pay`, `strategic investment`, `joint venture`, `construction`, `mechanical completion`, `commercial production`, `bankruptcy`, `suspended`, `withdrawn`, `delayed`.
 
+## Implemented Pilot Contract
+
+The five-project pilot uses content-addressed exact-byte archives and a separate visible-text hash for change detection.
+This prevents dynamic scripts or markup from creating editorial noise while preserving every fetched body for audit.
+Semantic changes create immutable candidates only; event classification and scoring remain analyst decisions.
+
+The current registry, live source substitutions, operating commands, and evidence contracts are documented in
+[`docs/source_monitoring.md`](./docs/source_monitoring.md).
+

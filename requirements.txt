@@ -1,0 +1,9 @@
+Django>=5.2.17,<5.3
+gunicorn>=23.0,<24
+psycopg[binary]>=3.2,<4
+whitenoise>=6.9,<7
+
+# Development and CI tooling
+pytest>=8.4,<9
+pytest-django>=4.11,<5
+ruff>=0.12,<1

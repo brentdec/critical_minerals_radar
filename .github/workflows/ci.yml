@@ -12,11 +12,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run normalization tests
-        run: python -m unittest discover -s tests -v
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run test suite
+        run: python -m pytest -q
+      - name: Verify style and migrations
+        run: |
+          python -m ruff check .
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
       - name: Verify canonical data and first snapshot
         run: >-
           python -m critical_minerals_radar check
           --as-of 2026-08-31
           --snapshot-dir snapshots/2026-08-31
-
+      - name: Verify monitoring coverage and evidence
+        run: python -m critical_minerals_radar audit-monitoring
+      - name: Exercise Django bootstrap and readiness checks
+        run: |
+          python manage.py migrate --noinput
+          python manage.py bootstrap_data --format json
+          python manage.py bootstrap_data --format json
+          python manage.py doctor --require-data --format json

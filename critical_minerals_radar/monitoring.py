@@ -1,0 +1,578 @@
+"""Source registry, evidence archive, and idempotent change detection."""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+REGISTRY_SCHEMA_VERSION = "critical-minerals-radar.source-registry.v1"
+FETCH_SCHEMA_VERSION = "critical-minerals-radar.source-fetch.v1"
+CANDIDATE_SCHEMA_VERSION = "critical-minerals-radar.candidate-event.v1"
+
+REGISTRY_FIELDS = (
+    "source_id",
+    "project_id",
+    "source_type",
+    "owner",
+    "url",
+    "refresh_cadence",
+    "parser_strategy",
+    "reliability",
+    "active",
+)
+
+SOURCE_TYPES = {
+    "federal_dashboard",
+    "agency_page",
+    "company_project_page",
+    "company_newsroom",
+    "filing_feed",
+    "technical_report",
+    "permit_page",
+    "local_news",
+}
+REFRESH_CADENCES = {"daily", "weekly", "monthly", "event_driven"}
+PARSER_STRATEGIES = {"html", "rss", "pdf", "sec", "sedar", "manual_review"}
+SOURCE_ID_PATTERN = re.compile(r"^src-[a-f0-9]{16}$")
+PROJECT_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+DEFAULT_USER_AGENT = "CriticalMineralsRadar/0.2 (+https://github.com/brentdec/critical_minerals_radar)"
+MAX_SOURCE_BYTES = 10 * 1024 * 1024
+
+
+class MonitoringError(RuntimeError):
+    """Raised when registry, fetch, archive, or candidate integrity fails."""
+
+
+@dataclass(frozen=True)
+class SourceDefinition:
+    source_id: str
+    project_id: str
+    source_type: str
+    owner: str
+    url: str
+    refresh_cadence: str
+    parser_strategy: str
+    reliability: int
+    active: bool
+
+
+@dataclass(frozen=True)
+class FetchedDocument:
+    body: bytes
+    fetched_at: dt.datetime
+    http_status: int
+    final_url: str
+    content_type: str
+    etag: str
+    last_modified: str
+
+
+@dataclass(frozen=True)
+class ObservationOutcome:
+    fetch_id: str
+    change_kind: str
+    candidate_id: str | None
+    fetch_created: bool
+    candidate_created: bool
+
+
+class _VisibleTextParser(HTMLParser):
+    """Extract stable visible text while ignoring executable and decorative markup."""
+
+    _ignored_tags = {"script", "style", "noscript", "svg", "template"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._ignored_depth = 0
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        del attrs
+        if tag.casefold() in self._ignored_tags:
+            self._ignored_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.casefold() in self._ignored_tags and self._ignored_depth:
+            self._ignored_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._ignored_depth:
+            cleaned = " ".join(data.split())
+            if cleaned:
+                self.parts.append(cleaned)
+
+
+def load_registry(
+    registry_path: Path | str,
+    *,
+    canonical_sources_path: Path | str | None = None,
+    canonical_projects_path: Path | str | None = None,
+) -> list[SourceDefinition]:
+    """Load and validate the monitored-source registry and canonical references."""
+
+    registry = Path(registry_path)
+    with registry.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if tuple(reader.fieldnames or ()) != REGISTRY_FIELDS:
+            raise MonitoringError("Source registry columns do not match the v1 contract.")
+        raw_rows = list(reader)
+    if not raw_rows:
+        raise MonitoringError("Source registry has no rows.")
+
+    canonical_sources: dict[str, str] | None = None
+    if canonical_sources_path is not None:
+        with Path(canonical_sources_path).open(newline="", encoding="utf-8") as handle:
+            canonical_sources = {row["source_id"]: row["url"] for row in csv.DictReader(handle)}
+    canonical_projects: set[str] | None = None
+    if canonical_projects_path is not None:
+        with Path(canonical_projects_path).open(newline="", encoding="utf-8") as handle:
+            canonical_projects = {row["project_id"] for row in csv.DictReader(handle)}
+
+    seen_sources: set[str] = set()
+    definitions: list[SourceDefinition] = []
+    for line_number, row in enumerate(raw_rows, start=2):
+        cleaned = {key: " ".join((row.get(key) or "").strip().split()) for key in REGISTRY_FIELDS}
+        empty = [key for key, value in cleaned.items() if not value]
+        if empty:
+            raise MonitoringError(f"Registry line {line_number} has empty fields: {empty}.")
+        source_id = cleaned["source_id"]
+        project_id = cleaned["project_id"]
+        if not SOURCE_ID_PATTERN.fullmatch(source_id):
+            raise MonitoringError(f"Registry line {line_number} has invalid source_id {source_id!r}.")
+        if source_id in seen_sources:
+            raise MonitoringError(f"Registry line {line_number} duplicates source_id {source_id!r}.")
+        seen_sources.add(source_id)
+        if not PROJECT_ID_PATTERN.fullmatch(project_id):
+            raise MonitoringError(f"Registry line {line_number} has invalid project_id {project_id!r}.")
+        if cleaned["source_type"] not in SOURCE_TYPES:
+            raise MonitoringError(f"Registry line {line_number} has unsupported source_type.")
+        if cleaned["refresh_cadence"] not in REFRESH_CADENCES:
+            raise MonitoringError(f"Registry line {line_number} has unsupported refresh_cadence.")
+        if cleaned["parser_strategy"] not in PARSER_STRATEGIES:
+            raise MonitoringError(f"Registry line {line_number} has unsupported parser_strategy.")
+        try:
+            reliability = int(cleaned["reliability"])
+        except ValueError as exc:
+            raise MonitoringError(f"Registry line {line_number} reliability must be an integer.") from exc
+        if reliability not in {1, 2, 3, 4, 5}:
+            raise MonitoringError(f"Registry line {line_number} reliability must be between 1 and 5.")
+        active_value = cleaned["active"].casefold()
+        if active_value not in {"true", "false"}:
+            raise MonitoringError(f"Registry line {line_number} active must be true or false.")
+        if canonical_sources is not None:
+            canonical_url = canonical_sources.get(source_id)
+            if canonical_url is not None and canonical_url != cleaned["url"]:
+                raise MonitoringError(f"Registry source {source_id!r} does not match the canonical source URL.")
+            derived_source_id = f"src-{_sha256(cleaned['url'].encode('utf-8'))[:16]}"
+            if canonical_url is None and source_id != derived_source_id:
+                raise MonitoringError(f"Registry source {source_id!r} is not a valid URL-derived identity.")
+        if canonical_projects is not None and project_id not in canonical_projects:
+            raise MonitoringError(f"Registry project {project_id!r} is not canonical.")
+        definitions.append(
+            SourceDefinition(
+                source_id=source_id,
+                project_id=project_id,
+                source_type=cleaned["source_type"],
+                owner=cleaned["owner"],
+                url=cleaned["url"],
+                refresh_cadence=cleaned["refresh_cadence"],
+                parser_strategy=cleaned["parser_strategy"],
+                reliability=reliability,
+                active=active_value == "true",
+            )
+        )
+    return sorted(definitions, key=lambda item: item.source_id)
+
+
+def fetch_document(
+    source: SourceDefinition,
+    *,
+    fetched_at: dt.datetime | None = None,
+    timeout: float = 30.0,
+    user_agent: str = DEFAULT_USER_AGENT,
+) -> FetchedDocument:
+    """Fetch one document and retain the exact response bytes and core headers."""
+
+    request = Request(
+        source.url,
+        headers={
+            "User-Agent": user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/pdf,application/json;q=0.9,*/*;q=0.8",
+        },
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - registry URLs are validated inputs.
+            body = response.read(MAX_SOURCE_BYTES + 1)
+            if len(body) > MAX_SOURCE_BYTES:
+                raise MonitoringError(f"Source {source.source_id} exceeds the {MAX_SOURCE_BYTES}-byte limit.")
+            headers = response.headers
+            return FetchedDocument(
+                body=body,
+                fetched_at=_aware_utc(fetched_at),
+                http_status=int(response.status),
+                final_url=str(response.url),
+                content_type=headers.get("Content-Type", "application/octet-stream"),
+                etag=headers.get("ETag", ""),
+                last_modified=headers.get("Last-Modified", ""),
+            )
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        raise MonitoringError(f"Fetch failed for {source.source_id}: {exc}") from exc
+
+
+def record_observation(
+    source: SourceDefinition,
+    document: FetchedDocument,
+    *,
+    state_root: Path | str,
+    archive_root: Path | str,
+) -> ObservationOutcome:
+    """Archive one fetch and create at most one candidate for a semantic change."""
+
+    state = Path(state_root)
+    archive = Path(archive_root)
+    exact_sha256 = _sha256(document.body)
+    semantic_text = _semantic_content(document.body, document.content_type)
+    semantic_sha256 = _sha256(semantic_text.encode("utf-8"))
+    fetched_at = _timestamp(document.fetched_at)
+    fetch_id = f"fetch-{_record_hash(source.source_id, fetched_at, exact_sha256)[:24]}"
+    extension = _archive_extension(document.content_type)
+    archive_relative = Path(source.source_id) / f"{exact_sha256}.{extension}"
+    archive_path = archive / archive_relative
+    _write_immutable_bytes(archive_path, document.body)
+
+    prior = _latest_successful_fetch(state, source.source_id, before=(fetched_at, fetch_id))
+    previous_semantic = str(prior.get("semantic_sha256", "")) if prior else ""
+    if prior is None:
+        change_kind = "baseline"
+    elif previous_semantic == semantic_sha256:
+        change_kind = "unchanged"
+    else:
+        change_kind = "changed"
+
+    fetch_record: dict[str, Any] = {
+        "schema_version": FETCH_SCHEMA_VERSION,
+        "fetch_id": fetch_id,
+        "source_id": source.source_id,
+        "project_id": source.project_id,
+        "fetched_at": fetched_at,
+        "status": "success",
+        "http_status": document.http_status,
+        "requested_url": source.url,
+        "final_url": document.final_url,
+        "content_type": document.content_type,
+        "content_length": len(document.body),
+        "content_sha256": exact_sha256,
+        "semantic_sha256": semantic_sha256,
+        "semantic_character_count": len(semantic_text),
+        "etag": document.etag,
+        "last_modified": document.last_modified,
+        "archive_path": archive_relative.as_posix(),
+        "previous_fetch_id": prior.get("fetch_id", "") if prior else "",
+        "previous_semantic_sha256": previous_semantic,
+        "exact_content_changed": bool(prior and prior.get("content_sha256") != exact_sha256),
+        "change_kind": change_kind,
+    }
+    fetch_path = state / "fetches" / source.source_id / f"{fetch_id}.json"
+    fetch_created = _write_immutable_json(fetch_path, fetch_record)
+
+    candidate_id: str | None = None
+    candidate_created = False
+    if change_kind == "changed" and prior is not None:
+        candidate_id = (
+            "candidate-"
+            + _record_hash(source.source_id, previous_semantic, semantic_sha256)[:24]
+        )
+        candidate = {
+            "schema_version": CANDIDATE_SCHEMA_VERSION,
+            "candidate_id": candidate_id,
+            "project_id": source.project_id,
+            "source_id": source.source_id,
+            "detected_at": fetched_at,
+            "status": "pending_analyst_review",
+            "change_summary": "Visible source content changed; analyst classification is required.",
+            "source": {
+                "url": source.url,
+                "owner": source.owner,
+                "source_type": source.source_type,
+                "reliability": source.reliability,
+            },
+            "evidence": {
+                "previous_fetch_id": prior["fetch_id"],
+                "previous_archive_path": prior["archive_path"],
+                "previous_content_sha256": prior["content_sha256"],
+                "previous_semantic_sha256": prior["semantic_sha256"],
+                "current_fetch_id": fetch_id,
+                "current_archive_path": archive_relative.as_posix(),
+                "current_content_sha256": exact_sha256,
+                "current_semantic_sha256": semantic_sha256,
+            },
+        }
+        candidate_path = state / "candidates" / f"{candidate_id}.json"
+        candidate_created = _write_immutable_json(candidate_path, candidate)
+
+    return ObservationOutcome(
+        fetch_id=fetch_id,
+        change_kind=change_kind,
+        candidate_id=candidate_id,
+        fetch_created=fetch_created,
+        candidate_created=candidate_created,
+    )
+
+
+def monitor_registry(
+    definitions: list[SourceDefinition],
+    *,
+    state_root: Path | str,
+    archive_root: Path | str,
+    source_ids: set[str] | None = None,
+    timeout: float = 30.0,
+    fetched_at: dt.datetime | None = None,
+    fetcher: Callable[..., FetchedDocument] = fetch_document,
+) -> dict[str, Any]:
+    """Fetch active registry sources while isolating per-source failures."""
+
+    run_time = _aware_utc(fetched_at)
+    selected = [
+        source
+        for source in definitions
+        if source.active and (source_ids is None or source.source_id in source_ids)
+    ]
+    unknown = sorted((source_ids or set()) - {source.source_id for source in definitions})
+    if unknown:
+        raise MonitoringError(f"Unknown requested source IDs: {unknown}.")
+    observations: list[dict[str, Any]] = []
+    for source in selected:
+        try:
+            document = fetcher(source, fetched_at=run_time, timeout=timeout)
+            outcome = record_observation(source, document, state_root=state_root, archive_root=archive_root)
+            observations.append({"source_id": source.source_id, **asdict(outcome), "error": ""})
+        except MonitoringError as exc:
+            error_message = str(exc)
+            error_id = f"error-{_record_hash(source.source_id, _timestamp(run_time), error_message)[:24]}"
+            error_record = {
+                "schema_version": FETCH_SCHEMA_VERSION,
+                "fetch_id": error_id,
+                "source_id": source.source_id,
+                "project_id": source.project_id,
+                "fetched_at": _timestamp(run_time),
+                "status": "error",
+                "requested_url": source.url,
+                "error": error_message,
+            }
+            error_created = _write_immutable_json(
+                Path(state_root) / "fetch_errors" / source.source_id / f"{error_id}.json",
+                error_record,
+            )
+            observations.append(
+                {
+                    "source_id": source.source_id,
+                    "fetch_id": error_id,
+                    "change_kind": "error",
+                    "candidate_id": None,
+                    "fetch_created": error_created,
+                    "candidate_created": False,
+                    "error": error_message,
+                }
+            )
+    return {
+        "schema_version": REGISTRY_SCHEMA_VERSION,
+        "run_at": _timestamp(run_time),
+        "sources_selected": len(selected),
+        "successful": sum(not row["error"] for row in observations),
+        "errors": sum(bool(row["error"]) for row in observations),
+        "baseline": sum(row["change_kind"] == "baseline" for row in observations),
+        "unchanged": sum(row["change_kind"] == "unchanged" for row in observations),
+        "changed": sum(row["change_kind"] == "changed" for row in observations),
+        "candidates_created": sum(bool(row["candidate_created"]) for row in observations),
+        "observations": observations,
+    }
+
+
+def load_candidate(state_root: Path | str, candidate_id: str) -> dict[str, Any]:
+    path = Path(state_root) / "candidates" / f"{candidate_id}.json"
+    if not path.is_file():
+        raise MonitoringError(f"Candidate {candidate_id!r} does not exist.")
+    candidate = json.loads(path.read_text(encoding="utf-8"))
+    if candidate.get("schema_version") != CANDIDATE_SCHEMA_VERSION:
+        raise MonitoringError(f"Candidate {candidate_id!r} has an unsupported schema.")
+    return candidate
+
+
+def verify_evidence(candidate: dict[str, Any], archive_root: Path | str) -> None:
+    """Verify both content-addressed evidence files bound to one candidate."""
+
+    archive = Path(archive_root)
+    evidence = candidate.get("evidence") or {}
+    for label in ("previous", "current"):
+        relative = str(evidence.get(f"{label}_archive_path", ""))
+        expected = str(evidence.get(f"{label}_content_sha256", ""))
+        path = archive / relative
+        if not relative or not path.is_file():
+            raise MonitoringError(f"Candidate evidence file is missing: {relative!r}.")
+        if _sha256(path.read_bytes()) != expected:
+            raise MonitoringError(f"Candidate evidence checksum failed: {relative}.")
+
+
+def audit_monitoring_state(
+    definitions: list[SourceDefinition],
+    *,
+    state_root: Path | str,
+    archive_root: Path | str,
+) -> dict[str, Any]:
+    """Audit registry coverage, immutable fetch keys, candidates, and archives."""
+
+    state = Path(state_root)
+    archive = Path(archive_root)
+    registered = {source.source_id: source for source in definitions if source.active}
+    fetch_records: list[dict[str, Any]] = []
+    audit_errors: list[str] = []
+    seen_fetch_ids: set[str] = set()
+    for path in sorted((state / "fetches").glob("*/fetch-*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        fetch_id = str(payload.get("fetch_id", ""))
+        source_id = str(payload.get("source_id", ""))
+        if payload.get("schema_version") != FETCH_SCHEMA_VERSION or payload.get("status") != "success":
+            audit_errors.append(f"invalid_fetch_record:{path.relative_to(state)}")
+            continue
+        if fetch_id in seen_fetch_ids:
+            audit_errors.append(f"duplicate_fetch_id:{fetch_id}")
+        seen_fetch_ids.add(fetch_id)
+        if source_id not in registered:
+            audit_errors.append(f"unregistered_fetch_source:{source_id}")
+        archive_path = archive / str(payload.get("archive_path", ""))
+        if not archive_path.is_file():
+            audit_errors.append(f"missing_archive:{fetch_id}")
+        else:
+            body = archive_path.read_bytes()
+            if _sha256(body) != payload.get("content_sha256"):
+                audit_errors.append(f"archive_checksum:{fetch_id}")
+            semantic = _semantic_content(body, str(payload.get("content_type", "")))
+            if _sha256(semantic.encode("utf-8")) != payload.get("semantic_sha256"):
+                audit_errors.append(f"semantic_checksum:{fetch_id}")
+        fetch_records.append(payload)
+
+    candidate_records: list[dict[str, Any]] = []
+    seen_candidate_ids: set[str] = set()
+    for path in sorted((state / "candidates").glob("candidate-*.json")):
+        candidate = json.loads(path.read_text(encoding="utf-8"))
+        candidate_id = str(candidate.get("candidate_id", ""))
+        if candidate.get("schema_version") != CANDIDATE_SCHEMA_VERSION:
+            audit_errors.append(f"invalid_candidate_schema:{candidate_id}")
+        if candidate_id in seen_candidate_ids:
+            audit_errors.append(f"duplicate_candidate_id:{candidate_id}")
+        seen_candidate_ids.add(candidate_id)
+        source = registered.get(str(candidate.get("source_id", "")))
+        if source is None or source.project_id != candidate.get("project_id"):
+            audit_errors.append(f"candidate_reference:{candidate_id}")
+        try:
+            verify_evidence(candidate, archive)
+        except MonitoringError:
+            audit_errors.append(f"candidate_evidence:{candidate_id}")
+        candidate_records.append(candidate)
+
+    observed_sources = {str(row["source_id"]) for row in fetch_records}
+    return {
+        "schema_version": REGISTRY_SCHEMA_VERSION,
+        "status": "ready" if not audit_errors and observed_sources == set(registered) else "not_ready",
+        "active_sources": len(registered),
+        "observed_sources": len(observed_sources & set(registered)),
+        "source_coverage_rate": (
+            len(observed_sources & set(registered)) / len(registered) if registered else 0.0
+        ),
+        "fetch_records": len(fetch_records),
+        "fetch_error_records": len(list((state / "fetch_errors").glob("*/error-*.json"))),
+        "archive_files": len([path for path in archive.glob("*/*") if path.is_file()]),
+        "candidate_records": len(candidate_records),
+        "audit_errors": audit_errors,
+    }
+
+
+def _latest_successful_fetch(
+    state_root: Path,
+    source_id: str,
+    *,
+    before: tuple[str, str],
+) -> dict[str, Any] | None:
+    fetch_dir = state_root / "fetches" / source_id
+    candidates: list[dict[str, Any]] = []
+    if not fetch_dir.is_dir():
+        return None
+    for path in fetch_dir.glob("fetch-*.json"):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("status") != "success":
+            continue
+        key = (str(payload.get("fetched_at", "")), str(payload.get("fetch_id", "")))
+        if key[0] < before[0] or (key[0] == before[0] and key[1] != before[1]):
+            candidates.append(payload)
+    return max(candidates, key=lambda row: (row["fetched_at"], row["fetch_id"])) if candidates else None
+
+
+def _semantic_content(body: bytes, content_type: str) -> str:
+    if "html" not in content_type.casefold():
+        return body.decode("utf-8", errors="replace").strip()
+    parser = _VisibleTextParser()
+    parser.feed(body.decode("utf-8", errors="replace"))
+    parser.close()
+    return "\n".join(parser.parts)
+
+
+def _archive_extension(content_type: str) -> str:
+    lowered = content_type.casefold()
+    if "html" in lowered:
+        return "html"
+    if "json" in lowered:
+        return "json"
+    if "pdf" in lowered:
+        return "pdf"
+    if lowered.startswith("text/"):
+        return "txt"
+    return "bin"
+
+
+def _write_immutable_bytes(path: Path, payload: bytes) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("xb") as handle:
+            handle.write(payload)
+        return True
+    except FileExistsError:
+        if path.read_bytes() != payload:
+            raise MonitoringError(f"Immutable file differs from proposed content: {path}.")
+        return False
+
+
+def _write_immutable_json(path: Path, payload: dict[str, Any]) -> bool:
+    return _write_immutable_bytes(path, _json_bytes(payload))
+
+
+def _json_bytes(payload: dict[str, Any]) -> bytes:
+    return (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _record_hash(*parts: str) -> str:
+    return _sha256("\x1f".join(parts).encode("utf-8"))
+
+
+def _sha256(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _aware_utc(value: dt.datetime | None) -> dt.datetime:
+    resolved = value or dt.datetime.now(dt.UTC)
+    if resolved.tzinfo is None:
+        raise MonitoringError("Timestamps must be timezone-aware.")
+    return resolved.astimezone(dt.UTC).replace(microsecond=0)
+
+
+def _timestamp(value: dt.datetime) -> str:
+    return _aware_utc(value).isoformat().replace("+00:00", "Z")
