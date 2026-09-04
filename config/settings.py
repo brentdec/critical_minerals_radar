@@ -110,6 +110,14 @@ def _database_config() -> dict[str, object]:
 
 DATABASES = {"default": _database_config()}
 
+
+def _archive_root() -> Path:
+    configured = Path(os.getenv("RADAR_ARCHIVE_ROOT", "artifacts/source_archive"))
+    return (configured if configured.is_absolute() else BASE_DIR / configured).resolve()
+
+
+RADAR_ARCHIVE_ROOT = _archive_root()
+
 AUTH_PASSWORD_VALIDATORS = []
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "America/Los_Angeles"
@@ -129,6 +137,7 @@ STORAGES = {
     },
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+LOGIN_URL = "/admin/login/"
 
 CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS")
 SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", False)

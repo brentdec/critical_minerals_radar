@@ -61,9 +61,11 @@ Immutable longitudinal record. Every row is a time-stamped copy of the project s
 
 | Field | Type | Notes |
 |---|---:|---|
-| `snapshot_id` | text | `YYYY-MM-DD:project_id`. |
+| `snapshot_id` | text | File imports use `YYYY-MM-DD:project_id`; analyst batches include the triggering event identity. |
 | `snapshot_date` | date | Snapshot date. |
 | `project_id` | text | Foreign key to `projects`. |
+| `batch_id` | text | Nullable for preserved file imports; identifies an analyst acceptance batch. |
+| `origin` | enum | `file_import` or `analyst_review`. |
 | `stage` | enum | Stage at snapshot date. |
 | `scores_json` | json | Five scoring dimensions plus total. |
 | `known_bottlenecks_json` | json | Current constraints. |
@@ -77,7 +79,7 @@ Source registry and monitoring metadata.
 | Field | Type | Notes |
 |---|---:|---|
 | `source_id` | text | Stable slug. |
-| `source_type` | enum | `federal_dashboard`, `agency_page`, `company_newsroom`, `filing_feed`, `technical_report`, `permit_page`, `local_news`. |
+| `source_type` | enum | `federal_dashboard`, `agency_page`, `company_project_page`, `company_newsroom`, `filing_feed`, `technical_report`, `permit_page`, `local_news`. |
 | `owner` | text | Agency, company, exchange, or publisher. |
 | `url` | text | Canonical URL. |
 | `refresh_cadence` | enum | `daily`, `weekly`, `monthly`, `event_driven`. |
@@ -110,6 +112,12 @@ semantic hashes. Analyst decisions are stored separately so candidate evidence i
 One immutable `accepted` or `rejected` decision per candidate, attributed to a reviewer and bound to verified evidence.
 Accepted decisions link to exactly one append-only `project_event`.
 
+### `snapshot_batches`
+
+One immutable full-universe capture per accepted Django review. A batch is bound to its triggering event, snapshot date,
+project count, schema version, and canonical manifest SHA-256. Multiple accepted events on the same date create distinct
+batches, preserving the state after each decision.
+
 ## Stage Model
 
 Stages are intentionally coarse so that changes are explainable:
@@ -140,6 +148,9 @@ The relational implementation lives in `apps/projects`, `apps/ingestion`, and `a
 are primary keys in Django, ordered multi-value fields remain child rows, and evidence-ledger records reject conflicting
 reimports. The preserved 2026-08-31 snapshot is imported into `ProjectSnapshot` with its manifest checksum and source
 path, so every relational row retains its file-level provenance.
+
+The analyst review workflow adds database-native `SnapshotBatch` records. Their snapshots use a separate origin and
+retain the triggering event plus canonical manifest hash, leaving the preserved file snapshot unchanged.
 
 See [`docs/django_infrastructure.md`](./docs/django_infrastructure.md) for application boundaries, bootstrap order, and
 runtime operations.

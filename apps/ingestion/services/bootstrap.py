@@ -17,6 +17,7 @@ from django.utils.dateparse import parse_date, parse_datetime
 
 from apps.events.models import CandidateDecision, ProjectEvent, ProjectSnapshot
 from apps.projects.models import Material, Project, ProjectMaterial, ProjectSignal, ProjectWatchTrigger
+from critical_minerals_radar.normalization import calculate_priority_score
 
 from ..models import CandidateEvent, ImportRun, ProjectSourceLink, Source, SourceFetch, SourceMonitor
 
@@ -61,6 +62,7 @@ def bootstrap_repository(*, root: Path | None = None, dry_run: bool = False) -> 
             _import_candidates(repository_root, counts)
             _import_events(repository_root, counts)
             _import_decisions(repository_root, counts)
+            _reconcile_project_state(repository_root)
             _import_snapshots(repository_root, counts)
             if dry_run:
                 transaction.set_rollback(True)
@@ -83,25 +85,39 @@ def bootstrap_repository(*, root: Path | None = None, dry_run: bool = False) -> 
 
 def _import_projects(root: Path, counts: Counter[str]) -> None:
     for row in _read_csv(root / "data/normalized/projects.csv"):
-        Project.objects.update_or_create(
+        identity = {
+            "project_name": row["project_name"],
+            "operator": row["operator"],
+            "asset_type": row["asset_type"],
+            "country": row["country"],
+            "region": row["region"],
+        }
+        baseline_state = {
+            "current_stage": row["current_stage"],
+            "stage_confidence": row["stage_confidence"],
+            "strategic_importance": int(row["strategic_importance"]),
+            "project_maturity": int(row["project_maturity"]),
+            "momentum": int(row["momentum"]),
+            "capital_strength": int(row["capital_strength"]),
+            "bottleneck_impact": int(row["bottleneck_impact"]),
+            "overall_priority": int(row["overall_priority"]),
+            "last_checked_at": _date(row["last_checked_at"]),
+        }
+        project, created = Project.objects.get_or_create(
             project_id=row["project_id"],
-            defaults={
-                "project_name": row["project_name"],
-                "operator": row["operator"],
-                "asset_type": row["asset_type"],
-                "country": row["country"],
-                "region": row["region"],
-                "current_stage": row["current_stage"],
-                "stage_confidence": row["stage_confidence"],
-                "strategic_importance": int(row["strategic_importance"]),
-                "project_maturity": int(row["project_maturity"]),
-                "momentum": int(row["momentum"]),
-                "capital_strength": int(row["capital_strength"]),
-                "bottleneck_impact": int(row["bottleneck_impact"]),
-                "overall_priority": int(row["overall_priority"]),
-                "last_checked_at": _date(row["last_checked_at"]),
-            },
+            defaults={**identity, **baseline_state},
         )
+        if not created:
+            updates = identity
+            if not ProjectEvent.objects.filter(project_id=project.project_id).exists():
+                updates = {**updates, **baseline_state}
+            changed_fields = []
+            for field, value in updates.items():
+                if getattr(project, field) != value:
+                    setattr(project, field, value)
+                    changed_fields.append(field)
+            if changed_fields:
+                project.save(update_fields=[*changed_fields, "updated_at"])
         counts["projects"] += 1
 
     for row in _read_csv(root / "data/normalized/project_materials.csv"):
@@ -309,6 +325,71 @@ def _import_decisions(root: Path, counts: Counter[str]) -> None:
         counts["candidate_decisions"] += 1
 
 
+def _reconcile_project_state(root: Path) -> None:
+    """Replay immutable events over the baseline without erasing analyst-approved state."""
+
+    baseline = {
+        row["project_id"]: row for row in _read_csv(root / "data/normalized/projects.csv")
+    }
+    score_fields = (
+        "strategic_importance",
+        "project_maturity",
+        "momentum",
+        "capital_strength",
+        "bottleneck_impact",
+    )
+    projects = Project.objects.filter(events__isnull=False).distinct()
+    for project in projects:
+        row = baseline.get(project.project_id)
+        if row is None:
+            raise BootstrapDataError(
+                f"Project {project.project_id} has events but is absent from the normalized baseline."
+            )
+        state: dict[str, Any] = {
+            "current_stage": row["current_stage"],
+            "stage_confidence": row["stage_confidence"],
+            **{field: int(row[field]) for field in score_fields},
+        }
+        last_checked_at = _date(row["last_checked_at"])
+        events = ProjectEvent.objects.filter(project=project).order_by(
+            "event_date", "reviewed_at", "event_id"
+        )
+        for event in events:
+            if event.stage_after:
+                state["current_stage"] = event.stage_after
+                state["stage_confidence"] = event.confidence
+            for field, value in event.score_updates.items():
+                if field not in score_fields or not isinstance(value, int) or isinstance(value, bool):
+                    raise BootstrapDataError(
+                        f"Project event {event.event_id} contains an invalid score update for {field}."
+                    )
+                if value not in {1, 2, 3, 4, 5}:
+                    raise BootstrapDataError(
+                        f"Project event {event.event_id} contains an out-of-range score for {field}."
+                    )
+                state[field] = value
+            decision_snapshot_date = ""
+            if hasattr(event, "decision"):
+                decision_snapshot_date = event.decision.raw_record.get("snapshot_date", "")
+            event_state_date = (
+                _date(decision_snapshot_date)
+                if decision_snapshot_date
+                else timezone.localdate(event.reviewed_at)
+            )
+            last_checked_at = max(last_checked_at, event_state_date)
+        state["overall_priority"] = calculate_priority_score(
+            {field: state[field] for field in score_fields}
+        )
+        state["last_checked_at"] = last_checked_at
+        changed_fields = []
+        for field, value in state.items():
+            if getattr(project, field) != value:
+                setattr(project, field, value)
+                changed_fields.append(field)
+        if changed_fields:
+            project.save(update_fields=[*changed_fields, "updated_at"])
+
+
 def _import_snapshots(root: Path, counts: Counter[str]) -> None:
     for directory in sorted(path for path in (root / "snapshots").iterdir() if path.is_dir()):
         manifest_path = directory / "manifest.json"
@@ -328,6 +409,8 @@ def _import_snapshots(root: Path, counts: Counter[str]) -> None:
                 {
                     "snapshot_date": _date(row["snapshot_date"]),
                     "project_id": row["project_id"],
+                    "batch": None,
+                    "origin": ProjectSnapshot.Origin.FILE_IMPORT,
                     "stage": row["stage"],
                     "scores": json.loads(row["scores_json"]),
                     "known_bottlenecks": json.loads(row["known_bottlenecks_json"]),

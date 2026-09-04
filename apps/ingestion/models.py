@@ -10,6 +10,7 @@ class Source(AuditModel):
     class SourceType(models.TextChoices):
         FEDERAL_DASHBOARD = "federal_dashboard", "Federal dashboard"
         AGENCY_PAGE = "agency_page", "Agency page"
+        COMPANY_PROJECT_PAGE = "company_project_page", "Company project page"
         COMPANY_NEWSROOM = "company_newsroom", "Company newsroom"
         FILING_FEED = "filing_feed", "Filing feed"
         TECHNICAL_REPORT = "technical_report", "Technical report"

@@ -29,7 +29,8 @@ def home(request):
                 "monitor_count": SourceMonitor.objects.filter(active=True).count(),
                 "fetch_count": SourceFetch.objects.count(),
                 "pending_candidate_count": CandidateEvent.objects.filter(
-                    status=CandidateEvent.Status.PENDING
+                    status=CandidateEvent.Status.PENDING,
+                    decision__isnull=True,
                 ).count(),
                 "event_count": ProjectEvent.objects.count(),
                 "latest_snapshot_date": ProjectSnapshot.objects.order_by("-snapshot_date")

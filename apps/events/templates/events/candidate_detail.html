@@ -1,0 +1,142 @@
+{% extends "events/base.html" %}
+
+{% block title %}{{ candidate.project.project_name }} review{% endblock %}
+
+{% block content %}
+  <a class="back-link" href="{{ queue_url }}">← Back to review queue</a>
+
+  <section class="candidate-header">
+    <div>
+      <div class="candidate-labels">
+        {% if decision %}
+          <span class="status-badge status-{{ decision.decision }}">{{ decision.get_decision_display }}</span>
+        {% else %}
+          <span class="status-badge status-pending">Pending review</span>
+        {% endif %}
+        <span class="source-tier">{{ candidate.source.get_source_type_display }}</span>
+      </div>
+      <p class="eyebrow">{{ candidate.project.project_id }}</p>
+      <h1>{{ candidate.project.project_name }}</h1>
+      <p class="lede">{{ candidate.change_summary }}</p>
+    </div>
+    <dl class="candidate-facts">
+      <div><dt>Operator</dt><dd>{{ candidate.project.operator }}</dd></div>
+      <div><dt>Current stage</dt><dd>{{ candidate.project.get_current_stage_display }}</dd></div>
+      <div><dt>Current priority</dt><dd>{{ candidate.project.overall_priority }}/100</dd></div>
+      <div><dt>Detected</dt><dd>{{ candidate.detected_at|date:"M j, Y, g:i A T" }}</dd></div>
+    </dl>
+  </section>
+
+  {% if decision %}
+    <section class="decision-banner decision-banner-{{ decision.decision }}">
+      <div>
+        <p class="eyebrow">Recorded decision</p>
+        <h2>{{ decision.get_decision_display }} by {{ decision.reviewer }}</h2>
+        <p>{{ decision.reason }}</p>
+      </div>
+      <time datetime="{{ decision.reviewed_at|date:'c' }}">{{ decision.reviewed_at|date:"M j, Y, g:i A T" }}</time>
+    </section>
+  {% endif %}
+
+  <section class="evidence-section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Checksum-verified evidence</p>
+        <h2>What changed</h2>
+      </div>
+      {% if comparison %}
+        <div class="diff-counts">
+          <span class="diff-added">+{{ comparison.added_lines }}</span>
+          <span class="diff-removed">−{{ comparison.removed_lines }}</span>
+        </div>
+      {% endif %}
+    </div>
+
+    {% if evidence_error %}
+      <div class="evidence-error" role="alert">
+        <strong>Evidence integrity check failed.</strong>
+        <p>{{ evidence_error }}</p>
+        <p>No decision can be recorded until the archive is repaired.</p>
+      </div>
+    {% elif comparison %}
+      <div class="evidence-meta-grid">
+        <article>
+          <span>Previous response</span>
+          <strong>{{ comparison.previous.fetch.fetched_at|date:"M j, Y, g:i A T" }}</strong>
+          <code>{{ comparison.previous.fetch.content_sha256 }}</code>
+          <a href="{% url 'events:download_evidence' candidate.candidate_id 'previous' %}">Download exact response</a>
+        </article>
+        <article>
+          <span>Current response</span>
+          <strong>{{ comparison.current.fetch.fetched_at|date:"M j, Y, g:i A T" }}</strong>
+          <code>{{ comparison.current.fetch.content_sha256 }}</code>
+          <a href="{% url 'events:download_evidence' candidate.candidate_id 'current' %}">Download exact response</a>
+        </article>
+      </div>
+      <div class="semantic-diff" aria-label="Visible source text differences">
+        {% for line in comparison.diff_lines %}
+          <div class="diff-line diff-line-{{ line.kind }}"><span>{{ line.text }}</span></div>
+        {% empty %}
+          <p>No readable line-level difference could be rendered.</p>
+        {% endfor %}
+        {% if comparison.truncated %}<p class="diff-truncated">Diff truncated after 500 lines.</p>{% endif %}
+      </div>
+    {% endif %}
+  </section>
+
+  {% if not decision %}
+    <section class="decision-grid">
+      <form class="decision-form accept-form" method="post" action="{% url 'events:accept_candidate' candidate.candidate_id %}">
+        {% csrf_token %}
+        <p class="eyebrow">Promote to project event</p>
+        <h2>Accept material change</h2>
+        {% if accept_form.non_field_errors %}<div class="form-errors">{{ accept_form.non_field_errors }}</div>{% endif %}
+
+        <div class="form-grid">
+          <div class="field">{{ accept_form.event_date.label_tag }}{{ accept_form.event_date }}{{ accept_form.event_date.errors }}</div>
+          <div class="field">{{ accept_form.event_type.label_tag }}{{ accept_form.event_type }}{{ accept_form.event_type.errors }}</div>
+          <div class="field">{{ accept_form.direction.label_tag }}{{ accept_form.direction }}{{ accept_form.direction.errors }}</div>
+          <div class="field">{{ accept_form.severity.label_tag }}{{ accept_form.severity }}{{ accept_form.severity.errors }}</div>
+          <div class="field">{{ accept_form.confidence.label_tag }}{{ accept_form.confidence }}{{ accept_form.confidence.errors }}</div>
+          <div class="field">{{ accept_form.stage_after.label_tag }}{{ accept_form.stage_after }}{{ accept_form.stage_after.errors }}</div>
+        </div>
+        <div class="field field-wide">
+          {{ accept_form.summary.label_tag }}{{ accept_form.summary }}
+          <small>{{ accept_form.summary.help_text }}</small>{{ accept_form.summary.errors }}
+        </div>
+        <div class="field field-wide">
+          {{ accept_form.why_it_matters.label_tag }}{{ accept_form.why_it_matters }}
+          <small>{{ accept_form.why_it_matters.help_text }}</small>{{ accept_form.why_it_matters.errors }}
+        </div>
+
+        <fieldset class="score-fieldset">
+          <legend>Score updates <span>Leave unchanged unless the evidence supports movement.</span></legend>
+          <div class="score-grid">
+            <div class="field">{{ accept_form.strategic_importance.label_tag }}{{ accept_form.strategic_importance }}{{ accept_form.strategic_importance.errors }}</div>
+            <div class="field">{{ accept_form.project_maturity.label_tag }}{{ accept_form.project_maturity }}{{ accept_form.project_maturity.errors }}</div>
+            <div class="field">{{ accept_form.momentum.label_tag }}{{ accept_form.momentum }}{{ accept_form.momentum.errors }}</div>
+            <div class="field">{{ accept_form.capital_strength.label_tag }}{{ accept_form.capital_strength }}{{ accept_form.capital_strength.errors }}</div>
+            <div class="field">{{ accept_form.bottleneck_impact.label_tag }}{{ accept_form.bottleneck_impact }}{{ accept_form.bottleneck_impact.errors }}</div>
+          </div>
+        </fieldset>
+
+        <label class="confirmation">{{ accept_form.confirm_evidence }}<span>{{ accept_form.confirm_evidence.label }}</span></label>
+        {{ accept_form.confirm_evidence.errors }}
+        <button class="button accept-button" type="submit" {% if evidence_error %}disabled{% endif %}>Accept and snapshot universe</button>
+      </form>
+
+      <form class="decision-form reject-form" method="post" action="{% url 'events:reject_candidate' candidate.candidate_id %}">
+        {% csrf_token %}
+        <p class="eyebrow">Close without promotion</p>
+        <h2>Reject candidate</h2>
+        <p class="form-intro">Use this for page chrome, immaterial wording, repeated disclosures, or unsupported claims.</p>
+        {% if reject_form.non_field_errors %}<div class="form-errors">{{ reject_form.non_field_errors }}</div>{% endif %}
+        <div class="field field-wide">
+          {{ reject_form.reason.label_tag }}{{ reject_form.reason }}
+          <small>{{ reject_form.reason.help_text }}</small>{{ reject_form.reason.errors }}
+        </div>
+        <button class="button reject-button" type="submit" {% if evidence_error %}disabled{% endif %}>Record rejection</button>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}

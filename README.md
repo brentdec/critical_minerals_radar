@@ -43,6 +43,12 @@ python manage.py runserver 8002
 The operational landing page is available at `http://127.0.0.1:8002/`, the admin at `/admin/`, liveness at `/healthz/`,
 and database readiness at `/readyz/`. Create an admin account with `python manage.py createsuperuser` when needed.
 
+Authenticated analysts use `/review/` to work the pending source-change queue. The candidate view verifies both archived
+responses, renders the semantic diff, and permits one immutable accept or reject decision. Acceptance atomically creates
+the material event, updates project stage and scores, and captures a checksum-bound full-universe snapshot batch;
+rejection preserves the candidate and rationale without changing project state. Superusers have access automatically;
+staff users can be granted the `events | candidate decision | Can review candidate events` permission in admin.
+
 For PostgreSQL-backed local development:
 
 ```bash
@@ -52,7 +58,7 @@ docker compose up --build
 
 Docker uses ports `8002` for Django and `5434` for PostgreSQL by default to avoid the local ports used by the Insider
 and Coastal Capital templates. See [Django Infrastructure](./docs/django_infrastructure.md) for the model boundaries,
-bootstrap contract, configuration, and operating commands.
+bootstrap contract, analyst workflow, configuration, and operating commands.
 
 ## Normalize And Verify
 

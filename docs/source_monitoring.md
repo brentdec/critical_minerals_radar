@@ -61,10 +61,20 @@ stable visible content; all bodies were retained and no false editorial candidat
 
 ## Analyst Boundary
 
-`accept-event` verifies both evidence bodies before writing anything. The accepted record captures the candidate,
+Two review surfaces share the same evidence boundary:
+
+- `/review/` is the authenticated Django queue. It verifies the archived fetch chain and exact/semantic hashes before
+  recording an immutable database decision. Accepting also updates current project state and atomically snapshots the
+  full universe; rejecting records the rationale without changing project state.
+- `accept-event` is the file-backed publication path. It verifies both evidence bodies before writing anything.
+
+The accepted record captures the candidate,
 project, event date/type, direction, severity, stage transition, score changes, reviewer, explanation, source tier, and
 archive checksums. The event is written before the decision; safe retries return the same event, while conflicting
 reclassification attempts fail.
+
+Django review records are not silently written into `data/monitoring/decisions`, `data/events`, or `snapshots`. This
+keeps the repository contracts append-only and makes a future review-to-publication/export operation explicit.
 
 Example after a real candidate exists:
 
@@ -110,4 +120,4 @@ uniqueness, referential-integrity, and checksum checks without fetching or modif
 
 The first live run and replay contain 13 successful observations, seven archived bodies, five source baselines, eight
 unchanged replays, and no live candidates. No production project event or post-baseline snapshot has been created. The
-acceptance and next-snapshot paths are proven with deterministic fixtures in the test suite.
+file-backed and Django acceptance/snapshot paths are proven with deterministic fixtures in the test suite.

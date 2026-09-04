@@ -1,0 +1,76 @@
+{% extends "events/base.html" %}
+
+{% block title %}Review queue{% endblock %}
+
+{% block content %}
+  <section class="review-hero">
+    <div>
+      <p class="eyebrow">Analyst workspace</p>
+      <h1>Review source changes.</h1>
+      <p class="lede">Verify the archived evidence, classify material changes, and preserve every decision.</p>
+    </div>
+    <div class="review-summary" aria-label="Review counts">
+      <div><strong>{{ pending_count }}</strong><span>Pending</span></div>
+      <div><strong>{{ accepted_count }}</strong><span>Accepted</span></div>
+      <div><strong>{{ rejected_count }}</strong><span>Rejected</span></div>
+    </div>
+  </section>
+
+  <section class="queue-section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Needs a decision</p>
+        <h2>Pending candidates</h2>
+      </div>
+      <span class="subtle">Newest source change first</span>
+    </div>
+
+    {% if pending_candidates %}
+      <div class="candidate-list">
+        {% for candidate in pending_candidates %}
+          <a class="candidate-card" href="{% url 'events:candidate_detail' candidate.candidate_id %}">
+            <div class="candidate-main">
+              <div class="candidate-labels">
+                <span class="status-badge status-pending">Pending review</span>
+                <span class="source-tier">Reliability {{ candidate.source.reliability }}/5</span>
+              </div>
+              <h3>{{ candidate.project.project_name }}</h3>
+              <p>{{ candidate.change_summary }}</p>
+              <span class="candidate-meta">{{ candidate.source.owner }} · {{ candidate.detected_at|date:"M j, Y, g:i A T" }}</span>
+            </div>
+            <span class="review-link">Review evidence <span aria-hidden="true">→</span></span>
+          </a>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="queue-empty">
+        <span class="empty-check" aria-hidden="true">✓</span>
+        <h3>The queue is clear.</h3>
+        <p>New semantic source changes will appear here after the next monitoring run.</p>
+        <code>python -m critical_minerals_radar monitor-sources</code>
+      </div>
+    {% endif %}
+  </section>
+
+  <section class="queue-section decision-history">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Audit trail</p>
+        <h2>Recent decisions</h2>
+      </div>
+    </div>
+    {% if recent_decisions %}
+      <div class="decision-list">
+        {% for decision in recent_decisions %}
+          <a href="{% url 'events:candidate_detail' decision.candidate_id %}">
+            <span class="status-badge status-{{ decision.decision }}">{{ decision.get_decision_display }}</span>
+            <strong>{{ decision.candidate.project.project_name }}</strong>
+            <span>{{ decision.reviewer }} · {{ decision.reviewed_at|date:"M j, Y" }}</span>
+          </a>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="subtle">No analyst decisions have been recorded.</p>
+    {% endif %}
+  </section>
+{% endblock %}

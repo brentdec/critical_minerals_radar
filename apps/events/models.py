@@ -101,6 +101,7 @@ class CandidateDecision(models.Model):
 
     class Meta:
         ordering = ["-reviewed_at", "decision_id"]
+        permissions = [("review_candidate", "Can review candidate events")]
         constraints = [
             models.CheckConstraint(
                 condition=(
@@ -115,10 +116,46 @@ class CandidateDecision(models.Model):
         return self.decision_id
 
 
+class SnapshotBatch(models.Model):
+    """One immutable full-universe state capture produced by analyst review."""
+
+    SCHEMA_VERSION = "critical-minerals-radar.django-snapshot-batch.v1"
+
+    batch_id = models.CharField(max_length=180, primary_key=True)
+    snapshot_date = models.DateField(db_index=True)
+    trigger_event = models.OneToOneField(
+        ProjectEvent,
+        on_delete=models.PROTECT,
+        related_name="snapshot_batch",
+    )
+    schema_version = models.CharField(max_length=80, default=SCHEMA_VERSION)
+    project_count = models.PositiveIntegerField()
+    manifest_sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-snapshot_date"]
+
+    def __str__(self) -> str:
+        return self.batch_id
+
+
 class ProjectSnapshot(models.Model):
+    class Origin(models.TextChoices):
+        FILE_IMPORT = "file_import", "Preserved file import"
+        ANALYST_REVIEW = "analyst_review", "Analyst review"
+
     snapshot_id = models.CharField(max_length=180, primary_key=True)
     snapshot_date = models.DateField()
     project = models.ForeignKey("projects.Project", on_delete=models.PROTECT, related_name="snapshots")
+    batch = models.ForeignKey(
+        SnapshotBatch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="snapshots",
+    )
+    origin = models.CharField(max_length=20, choices=Origin.choices, default=Origin.FILE_IMPORT)
     stage = models.CharField(max_length=20, choices=Project.Stage.choices)
     scores = models.JSONField()
     known_bottlenecks = models.JSONField(default=list)
@@ -143,7 +180,16 @@ class ProjectSnapshot(models.Model):
     class Meta:
         ordering = ["-snapshot_date", "project_id"]
         constraints = [
-            models.UniqueConstraint(fields=["snapshot_date", "project"], name="project_snapshot_unique_date")
+            models.UniqueConstraint(
+                fields=["snapshot_date", "project"],
+                condition=models.Q(origin="file_import"),
+                name="file_project_snapshot_unique_date",
+            ),
+            models.UniqueConstraint(
+                fields=["batch", "project"],
+                condition=models.Q(batch__isnull=False),
+                name="batch_project_snapshot_unique",
+            ),
         ]
         indexes = [models.Index(fields=["project", "-snapshot_date"])]
 

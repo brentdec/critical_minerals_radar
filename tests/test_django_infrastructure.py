@@ -1,12 +1,13 @@
 import hashlib
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from django.conf import settings
 from django.urls import reverse
 
-from apps.events.models import ProjectSnapshot
-from apps.ingestion.models import ImportRun, Source, SourceFetch, SourceMonitor
+from apps.events.models import CandidateDecision, ProjectEvent, ProjectSnapshot
+from apps.ingestion.models import CandidateEvent, ImportRun, Source, SourceFetch, SourceMonitor
 from apps.ingestion.services.bootstrap import BootstrapDataError, bootstrap_repository
 from apps.projects.models import Project, ProjectMaterial, ProjectSignal, ProjectWatchTrigger
 
@@ -79,6 +80,101 @@ def test_bootstrap_rejects_conflicting_immutable_evidence():
         bootstrap_repository()
 
     assert ImportRun.objects.filter(status=ImportRun.Status.FAILED).count() == 1
+
+
+@pytest.mark.django_db
+def test_bootstrap_replays_events_instead_of_resetting_analyst_project_state():
+    bootstrap_repository()
+    project = Project.objects.order_by("project_id").first()
+    source = Source.objects.order_by("source_id").first()
+    reviewed_at = datetime(2026, 9, 2, 18, tzinfo=UTC)
+    previous = SourceFetch.objects.create(
+        fetch_id="fetch-replay-previous",
+        source=source,
+        project=project,
+        fetched_at=reviewed_at,
+        status=SourceFetch.Status.SUCCESS,
+        requested_url=source.url,
+        final_url=source.url,
+        http_status=200,
+        content_type="text/plain",
+        content_length=8,
+        content_sha256="1" * 64,
+        semantic_sha256="2" * 64,
+        semantic_character_count=8,
+        archive_path="replay/previous.txt",
+        change_kind=SourceFetch.ChangeKind.BASELINE,
+    )
+    current = SourceFetch.objects.create(
+        fetch_id="fetch-replay-current",
+        source=source,
+        project=project,
+        fetched_at=reviewed_at,
+        status=SourceFetch.Status.SUCCESS,
+        requested_url=source.url,
+        final_url=source.url,
+        http_status=200,
+        content_type="text/plain",
+        content_length=8,
+        content_sha256="3" * 64,
+        semantic_sha256="4" * 64,
+        semantic_character_count=8,
+        archive_path="replay/current.txt",
+        previous_fetch=previous,
+        previous_semantic_sha256=previous.semantic_sha256,
+        exact_content_changed=True,
+        change_kind=SourceFetch.ChangeKind.CHANGED,
+    )
+    candidate = CandidateEvent.objects.create(
+        candidate_id="candidate-bootstrap-replay",
+        project=project,
+        source=source,
+        detected_at=reviewed_at,
+        change_summary="Material construction milestone",
+        previous_fetch=previous,
+        current_fetch=current,
+    )
+    event = ProjectEvent.objects.create(
+        event_id="event-bootstrap-replay",
+        candidate=candidate,
+        project=project,
+        source=source,
+        event_date=date(2026, 9, 2),
+        detected_at=reviewed_at,
+        reviewed_at=reviewed_at,
+        reviewer="Replay Analyst",
+        event_type=ProjectEvent.EventType.CONSTRUCTION_START,
+        direction=ProjectEvent.Direction.POSITIVE,
+        severity=5,
+        stage_before=project.current_stage,
+        stage_after=Project.Stage.CONSTRUCTION,
+        summary="Construction started.",
+        why_it_matters="The project has moved into physical execution.",
+        source_url=source.url,
+        source_tier=ProjectEvent.SourceTier.COMPANY,
+        confidence=Project.Confidence.HIGH,
+        score_updates={"project_maturity": 5, "momentum": 5},
+    )
+    CandidateDecision.objects.create(
+        decision_id="decision-bootstrap-replay",
+        candidate=candidate,
+        decision=CandidateDecision.Decision.ACCEPTED,
+        event=event,
+        reviewed_at=reviewed_at,
+        reviewer="Replay Analyst",
+        reason="Accepted as a material event.",
+        evidence_verified=True,
+        raw_record={"snapshot_date": "2026-09-03"},
+    )
+
+    bootstrap_repository()
+
+    project.refresh_from_db()
+    assert project.current_stage == Project.Stage.CONSTRUCTION
+    assert project.stage_confidence == Project.Confidence.HIGH
+    assert project.project_maturity == 5
+    assert project.momentum == 5
+    assert project.last_checked_at == date(2026, 9, 3)
 
 
 @pytest.mark.django_db

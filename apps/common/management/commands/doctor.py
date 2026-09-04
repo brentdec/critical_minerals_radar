@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
-from apps.events.models import CandidateDecision, ProjectEvent, ProjectSnapshot
+from apps.events.models import CandidateDecision, ProjectEvent, ProjectSnapshot, SnapshotBatch
 from apps.ingestion.models import CandidateEvent, ProjectSourceLink, Source, SourceFetch, SourceMonitor
 from apps.projects.models import Project, ProjectMaterial, ProjectSignal, ProjectWatchTrigger
 from critical_minerals_radar.monitoring import MonitoringError, audit_monitoring_state, load_registry
@@ -77,19 +78,58 @@ class Command(BaseCommand):
             "candidate_decisions": CandidateDecision.objects.count(),
             "project_events": ProjectEvent.objects.count(),
             "project_snapshots": ProjectSnapshot.objects.count(),
+            "file_import_snapshots": ProjectSnapshot.objects.filter(
+                origin=ProjectSnapshot.Origin.FILE_IMPORT
+            ).count(),
+            "analyst_review_snapshots": ProjectSnapshot.objects.filter(
+                origin=ProjectSnapshot.Origin.ANALYST_REVIEW
+            ).count(),
+            "snapshot_batches": SnapshotBatch.objects.count(),
         }
         expected = self._expected_counts(root) if not missing else {}
         if counts["projects"] == 0:
             message = "baseline data is not imported; run python manage.py bootstrap_data"
             (errors if options["require_data"] else warnings).append(message)
         else:
+            exact_keys = {
+                "projects",
+                "project_materials",
+                "project_signals",
+                "project_watch_triggers",
+                "sources",
+                "project_source_links",
+                "source_monitors",
+                "source_fetches",
+                "candidate_events",
+                "file_import_snapshots",
+            }
             mismatches = [
                 f"{key}={counts[key]} (expected {value})"
                 for key, value in expected.items()
-                if counts[key] != value
+                if key in exact_keys and counts[key] != value
             ]
+            mismatches.extend(
+                f"{key}={counts[key]} (expected at least {expected[key]})"
+                for key in ("candidate_decisions", "project_events")
+                if counts[key] < expected[key]
+            )
             if mismatches:
                 errors.append("baseline count mismatch: " + ", ".join(mismatches))
+
+            batch_errors = self._snapshot_batch_errors()
+            if batch_errors:
+                errors.append(
+                    "analyst snapshot batch integrity failed: " + "; ".join(batch_errors)
+                )
+            expected_total_snapshots = expected["file_import_snapshots"] + sum(
+                SnapshotBatch.objects.values_list("project_count", flat=True)
+            )
+            if counts["project_snapshots"] != expected_total_snapshots:
+                errors.append(
+                    "snapshot count mismatch: "
+                    f"project_snapshots={counts['project_snapshots']} "
+                    f"(expected {expected_total_snapshots})"
+                )
 
         payload = {
             "status": "error" if errors else "ready_with_warnings" if warnings else "ready",
@@ -144,10 +184,66 @@ class Command(BaseCommand):
             "candidate_events": len(list((monitoring_root / "candidates").glob("candidate-*.json"))),
             "candidate_decisions": len(list((monitoring_root / "decisions").glob("candidate-*.json"))),
             "project_events": len(list((root / "data/events").glob("event-*.json"))),
-            "project_snapshots": snapshot_rows,
+            "file_import_snapshots": snapshot_rows,
         }
 
     @staticmethod
     def _csv_rows(path: Path) -> list[dict[str, str]]:
         with path.open(newline="", encoding="utf-8") as handle:
             return list(csv.DictReader(handle))
+
+    @staticmethod
+    def _snapshot_batch_errors() -> list[str]:
+        errors: list[str] = []
+        for batch in SnapshotBatch.objects.prefetch_related("snapshots__project"):
+            snapshots = sorted(batch.snapshots.all(), key=lambda snapshot: snapshot.project_id)
+            if len(snapshots) != batch.project_count:
+                errors.append(
+                    f"{batch.batch_id} has {len(snapshots)} rows; expected {batch.project_count}"
+                )
+                continue
+            for snapshot in snapshots:
+                state = {
+                    "project_id": snapshot.project_id,
+                    "snapshot_date": snapshot.snapshot_date.isoformat(),
+                    "stage": snapshot.stage,
+                    "scores": snapshot.scores,
+                    "known_bottlenecks": snapshot.known_bottlenecks,
+                    "latest_signal_id": snapshot.latest_signal_id or "",
+                    "latest_event_id": snapshot.latest_event_id or "",
+                }
+                expected_row_hash = hashlib.sha256(
+                    json.dumps(
+                        state,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                if (
+                    snapshot.origin != ProjectSnapshot.Origin.ANALYST_REVIEW
+                    or snapshot.snapshot_date != batch.snapshot_date
+                    or snapshot.row_hash != expected_row_hash
+                    or snapshot.source_manifest_sha256 != batch.manifest_sha256
+                ):
+                    errors.append(f"{batch.batch_id}/{snapshot.project_id} has inconsistent state")
+            manifest = {
+                "schema_version": batch.schema_version,
+                "snapshot_date": batch.snapshot_date.isoformat(),
+                "trigger_event_id": batch.trigger_event_id,
+                "rows": [
+                    {"project_id": snapshot.project_id, "row_hash": snapshot.row_hash}
+                    for snapshot in snapshots
+                ],
+            }
+            expected_manifest = hashlib.sha256(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            if batch.manifest_sha256 != expected_manifest:
+                errors.append(f"{batch.batch_id} has an invalid manifest hash")
+        return errors

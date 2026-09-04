@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import CandidateDecision, ProjectEvent, ProjectSnapshot
+from .models import CandidateDecision, ProjectEvent, ProjectSnapshot, SnapshotBatch
 
 
 class ImmutableEvidenceAdmin(admin.ModelAdmin):
@@ -8,6 +8,9 @@ class ImmutableEvidenceAdmin(admin.ModelAdmin):
         return [field.name for field in self.model._meta.fields] if obj else []
 
     def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_add_permission(self, request):
         return False
 
 
@@ -20,9 +23,10 @@ class ProjectEventAdmin(ImmutableEvidenceAdmin):
 
 @admin.register(ProjectSnapshot)
 class ProjectSnapshotAdmin(ImmutableEvidenceAdmin):
-    list_display = ("snapshot_id", "project", "snapshot_date", "stage", "row_hash")
-    list_filter = ("snapshot_date", "stage")
+    list_display = ("snapshot_id", "project", "snapshot_date", "origin", "stage", "row_hash")
+    list_filter = ("snapshot_date", "origin", "stage")
     search_fields = ("snapshot_id", "project__project_id", "row_hash")
 
 
 admin.site.register(CandidateDecision, ImmutableEvidenceAdmin)
+admin.site.register(SnapshotBatch, ImmutableEvidenceAdmin)

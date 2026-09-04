@@ -1,0 +1,38 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Analyst review{% endblock %} · Critical Minerals Radar</title>
+  <link rel="stylesheet" href="{% static 'common/home.css' %}">
+  <link rel="stylesheet" href="{% static 'events/review.css' %}">
+</head>
+<body class="review-body">
+  <header class="site-header">
+    <a class="brand" href="{% url 'home' %}" aria-label="Critical Minerals Radar home">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>Critical Minerals Radar</span>
+    </a>
+    <nav aria-label="Analyst navigation">
+      <a href="{% url 'home' %}">Dashboard</a>
+      <a href="{% url 'events:review_queue' %}">Review queue</a>
+      <a class="button button-small" href="{% url 'admin:index' %}">Admin</a>
+    </nav>
+  </header>
+
+  <main class="review-main">
+    {% if messages %}
+      <div class="messages" aria-live="polite">
+        {% for message in messages %}<div class="message message-{{ message.tags }}">{{ message }}</div>{% endfor %}
+      </div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer>
+    <span>Signed in as {{ request.user.get_username }}</span>
+    <span>Evidence first. Decisions remain auditable.</span>
+  </footer>
+</body>
+</html>

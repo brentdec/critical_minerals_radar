@@ -241,7 +241,7 @@ def record_observation(
     state = Path(state_root)
     archive = Path(archive_root)
     exact_sha256 = _sha256(document.body)
-    semantic_text = _semantic_content(document.body, document.content_type)
+    semantic_text = semantic_content(document.body, document.content_type)
     semantic_sha256 = _sha256(semantic_text.encode("utf-8"))
     fetched_at = _timestamp(document.fetched_at)
     fetch_id = f"fetch-{_record_hash(source.source_id, fetched_at, exact_sha256)[:24]}"
@@ -456,7 +456,7 @@ def audit_monitoring_state(
             body = archive_path.read_bytes()
             if _sha256(body) != payload.get("content_sha256"):
                 audit_errors.append(f"archive_checksum:{fetch_id}")
-            semantic = _semantic_content(body, str(payload.get("content_type", "")))
+            semantic = semantic_content(body, str(payload.get("content_type", "")))
             if _sha256(semantic.encode("utf-8")) != payload.get("semantic_sha256"):
                 audit_errors.append(f"semantic_checksum:{fetch_id}")
         fetch_records.append(payload)
@@ -517,7 +517,9 @@ def _latest_successful_fetch(
     return max(candidates, key=lambda row: (row["fetched_at"], row["fetch_id"])) if candidates else None
 
 
-def _semantic_content(body: bytes, content_type: str) -> str:
+def semantic_content(body: bytes, content_type: str) -> str:
+    """Extract stable visible text using the same rules as change detection."""
+
     if "html" not in content_type.casefold():
         return body.decode("utf-8", errors="replace").strip()
     parser = _VisibleTextParser()
