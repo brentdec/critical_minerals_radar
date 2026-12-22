@@ -13,7 +13,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 REGISTRY_SCHEMA_VERSION = "critical-minerals-radar.source-registry.v1"
 FETCH_SCHEMA_VERSION = "critical-minerals-radar.source-fetch.v1"
@@ -47,6 +47,14 @@ SOURCE_ID_PATTERN = re.compile(r"^src-[a-f0-9]{16}$")
 PROJECT_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DEFAULT_USER_AGENT = "CriticalMineralsRadar/0.2 (+https://github.com/brentdec/critical_minerals_radar)"
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
+HERMOSA_SOURCE_ID = "src-2cd703b1f0c8037b"
+HERMOSA_REDIRECT_CHAIN = (
+    "https://south32hermosa.com/en_US/",
+    "https://south32hermosa.com/en_US",
+    "https://www.south32hermosa.com/en_US",
+    "https://www.south32hermosa.com/en_us",
+)
+HERMOSA_MARKERS = ("hermosa", "south32", "zinc", "manganese")
 
 
 class MonitoringError(RuntimeError):
@@ -84,6 +92,25 @@ class ObservationOutcome:
     candidate_id: str | None
     fetch_created: bool
     candidate_created: bool
+
+
+class _HermosaRedirectGuard(HTTPRedirectHandler):
+    """Permit only the observed canonical HTTPS redirects, before following each hop."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if (
+            self.hops >= len(HERMOSA_REDIRECT_CHAIN) - 1
+            or code != 301
+            or req.full_url != HERMOSA_REDIRECT_CHAIN[self.hops]
+            or newurl != HERMOSA_REDIRECT_CHAIN[self.hops + 1]
+        ):
+            raise MonitoringError("Hermosa canonical redirect held.")
+        self.hops += 1
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class _VisibleTextParser(HTMLParser):
@@ -203,6 +230,18 @@ def fetch_document(
 ) -> FetchedDocument:
     """Fetch one document and retain the exact response bytes and core headers."""
 
+    guard = None
+    open_response = urlopen
+    if source.source_id == HERMOSA_SOURCE_ID:
+        if (
+            source.project_id != "hermosa"
+            or source.parser_strategy != "html"
+            or source.url != HERMOSA_REDIRECT_CHAIN[0]
+        ):
+            raise MonitoringError("Hermosa canonical source definition held.")
+        guard = _HermosaRedirectGuard()
+        open_response = build_opener(guard).open
+
     request = Request(
         source.url,
         headers={
@@ -211,11 +250,24 @@ def fetch_document(
         },
     )
     try:
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - registry URLs are validated inputs.
+        with open_response(request, timeout=timeout) as response:
+            if guard is not None and (
+                guard.hops != len(HERMOSA_REDIRECT_CHAIN) - 1
+                or int(response.status) != 200
+                or str(response.url) != HERMOSA_REDIRECT_CHAIN[-1]
+            ):
+                raise MonitoringError("Hermosa canonical response held.")
             body = response.read(MAX_SOURCE_BYTES + 1)
             if len(body) > MAX_SOURCE_BYTES:
                 raise MonitoringError(f"Source {source.source_id} exceeds the {MAX_SOURCE_BYTES}-byte limit.")
             headers = response.headers
+            if guard is not None:
+                content_type = headers.get("Content-Type", "")
+                if content_type.partition(";")[0].strip().casefold() != "text/html":
+                    raise MonitoringError("Hermosa canonical content type held.")
+                visible = semantic_content(body, content_type).casefold()
+                if not all(re.search(r"\b" + marker + r"\b", visible) for marker in HERMOSA_MARKERS):
+                    raise MonitoringError("Hermosa canonical content identity held.")
             return FetchedDocument(
                 body=body,
                 fetched_at=_aware_utc(fetched_at),
