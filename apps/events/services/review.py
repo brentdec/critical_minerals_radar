@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -14,8 +15,9 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from apps.ingestion.models import CandidateEvent, Source, SourceFetch
+from apps.ingestion.models import CandidateEvent, Source, SourceFetch, SourceMonitor
 from apps.projects.models import Project
+from critical_minerals_radar import monitoring as m
 from critical_minerals_radar.monitoring import semantic_content
 from critical_minerals_radar.normalization import calculate_priority_score
 
@@ -69,19 +71,7 @@ def compare_candidate_evidence(candidate: CandidateEvent, *, max_diff_lines: int
     if previous.fetch.semantic_sha256 == current.fetch.semantic_sha256:
         raise EvidenceIntegrityError("The candidate does not contain a semantic source change.")
 
-    expected = {
-        "previous_fetch_id": previous.fetch.fetch_id,
-        "previous_archive_path": previous.fetch.archive_path,
-        "previous_content_sha256": previous.fetch.content_sha256,
-        "previous_semantic_sha256": previous.fetch.semantic_sha256,
-        "current_fetch_id": current.fetch.fetch_id,
-        "current_archive_path": current.fetch.archive_path,
-        "current_content_sha256": current.fetch.content_sha256,
-        "current_semantic_sha256": current.fetch.semantic_sha256,
-    }
-    conflicts = [key for key, value in expected.items() if candidate.evidence.get(key) != value]
-    if conflicts:
-        raise EvidenceIntegrityError(f"Candidate evidence metadata conflicts with its fetch records: {conflicts}")
+    _verify_candidate_evidence_map(candidate)
 
     raw_lines = list(
         difflib.unified_diff(
@@ -176,6 +166,11 @@ def accept_candidate_review(
                 raise ReviewConflict("This candidate already has an analyst decision.")
             if candidate.detected_at > reviewed:
                 raise ReviewWorkflowError("The candidate detection time cannot be after the review time.")
+            if _is_doj_candidate(candidate):
+                raise EvidenceIntegrityError(
+                    "DOJ title-index evidence is supplemental; original-release verification is required before "
+                    "accepting a project event."
+                )
             comparison = compare_candidate_evidence(candidate)
             project = Project.objects.select_for_update().get(project_id=candidate.project_id)
             stage_before = project.current_stage
@@ -340,15 +335,16 @@ def reject_candidate_review(
         raise ReviewConflict("The review conflicted with another completed operation.") from exc
 
 
-def evidence_archive_path(candidate: CandidateEvent, version: str) -> tuple[SourceFetch, Path]:
+def evidence_archive_document(candidate: CandidateEvent, version: str) -> EvidenceDocument:
     """Resolve and verify one exact response for an authenticated download."""
 
     if version not in {"previous", "current"}:
         raise EvidenceIntegrityError("Unknown evidence version.")
     _validate_candidate_links(candidate)
+    if _is_doj_candidate(candidate):
+        _verify_candidate_evidence_map(candidate)
     fetch = candidate.previous_fetch if version == "previous" else candidate.current_fetch
-    document = _load_evidence_document(fetch)
-    return fetch, document.path
+    return _load_evidence_document(fetch)
 
 
 def _create_snapshot_batch(*, event: ProjectEvent, snapshot_date: date) -> SnapshotBatch:
@@ -434,6 +430,42 @@ def _create_snapshot_batch(*, event: ProjectEvent, snapshot_date: date) -> Snaps
     return batch
 
 
+def _verify_candidate_evidence_map(candidate: CandidateEvent) -> None:
+    previous, current = candidate.previous_fetch, candidate.current_fetch
+    expected = {
+        "previous_fetch_id": previous.fetch_id,
+        "previous_archive_path": previous.archive_path,
+        "previous_content_sha256": previous.content_sha256,
+        "previous_semantic_sha256": previous.semantic_sha256,
+        "current_fetch_id": current.fetch_id,
+        "current_archive_path": current.archive_path,
+        "current_content_sha256": current.content_sha256,
+        "current_semantic_sha256": current.semantic_sha256,
+    }
+    if not isinstance(candidate.evidence, dict):
+        raise EvidenceIntegrityError("Candidate evidence metadata is invalid.")
+    conflicts = [key for key, value in expected.items() if candidate.evidence.get(key) != value]
+    if conflicts:
+        raise EvidenceIntegrityError(f"Candidate evidence metadata conflicts with its fetch records: {conflicts}")
+
+
+
+def _is_doj_candidate(candidate: CandidateEvent) -> bool:
+    source_record = candidate.source_record if isinstance(candidate.source_record, dict) else {}
+    evidence = candidate.evidence if isinstance(candidate.evidence, dict) else {}
+    return (
+        source_record.get("url") == m.STIBNITE_DOJ_URL
+        or any(
+            isinstance(evidence.get(key), str) and evidence[key].startswith(f"{m.STIBNITE_DOJ_SOURCE_ID}/")
+            for key in ("previous_archive_path", "current_archive_path")
+        )
+        or candidate.source_id == m.STIBNITE_DOJ_SOURCE_ID
+        or candidate.source.url == m.STIBNITE_DOJ_URL
+        or _is_doj_fetch(candidate.previous_fetch)
+        or _is_doj_fetch(candidate.current_fetch)
+    )
+
+
 def _validate_candidate_links(candidate: CandidateEvent) -> None:
     fetches = (candidate.previous_fetch, candidate.current_fetch)
     if any(fetch.source_id != candidate.source_id for fetch in fetches):
@@ -444,9 +476,123 @@ def _validate_candidate_links(candidate: CandidateEvent) -> None:
         raise EvidenceIntegrityError("Candidate evidence must reference successful source observations.")
     if candidate.current_fetch.previous_fetch_id != candidate.previous_fetch_id:
         raise EvidenceIntegrityError("Candidate evidence is not a contiguous source transition.")
+    if _is_doj_candidate(candidate):
+        source = candidate.source
+        if (
+            not all(_is_doj_fetch(fetch) for fetch in fetches)
+            or candidate.source_id != m.STIBNITE_DOJ_SOURCE_ID
+            or candidate.source_record != {
+                "url": source.url, "owner": source.owner,
+                "source_type": source.source_type, "reliability": source.reliability,
+            }
+            or candidate.current_fetch.previous_semantic_sha256 != candidate.previous_fetch.semantic_sha256
+            or candidate.current_fetch.fetched_at < candidate.previous_fetch.fetched_at
+            or candidate.detected_at != candidate.current_fetch.fetched_at
+        ):
+            raise EvidenceIntegrityError("DOJ candidate source transition held.")
+
+
+def load_doj_review_evidence(
+    source: m.SourceDefinition, raw: dict[str, Any], database: dict[str, Any], archive: Path,
+) -> tuple[bytes, str]:
+    """Verify original document receipt and database projection; never retrieve a source."""
+    if (
+        not m._stibnite_doj_identity(source) or not source.active
+        or type(source.reliability) is not int or not 1 <= source.reliability <= 5
+    ):
+        raise m.MonitoringError("DOJ review source not active and bound.")
+    if not isinstance(raw, dict) or raw.get("schema_version") != m.FETCH_SCHEMA_VERSION:
+        raise m.MonitoringError("DOJ original receipt schema held.")
+    expected_fields = (
+        "fetch_id", "source_id", "project_id", "status", "requested_url", "final_url",
+        "http_status", "content_type", "content_length", "content_sha256",
+        "semantic_sha256", "semantic_character_count", "archive_path",
+        "previous_fetch_id", "previous_semantic_sha256", "exact_content_changed", "change_kind",
+    )
+    if any(
+        key not in raw or key not in database or type(raw[key]) is not type(database[key])
+        or raw[key] != database[key] for key in expected_fields
+    ):
+        raise m.MonitoringError("DOJ receipt and database projection disagree.")
+    timestamp = database.get("fetched_at")
+    if (
+        not isinstance(timestamp, datetime) or timestamp.tzinfo is None
+        or timestamp.microsecond != 0 or m._timestamp(timestamp) != raw.get("fetched_at")
+    ):
+        raise m.MonitoringError("DOJ review acquisition timestamp held.")
+    content_sha = raw["content_sha256"]
+    content_type = raw["content_type"]
+    if (
+        raw["source_id"] != source.source_id or raw["project_id"] != source.project_id
+        or raw["status"] != "success"
+        or raw["requested_url"] != source.url or raw["final_url"] != source.url
+        or type(raw["http_status"]) is not int or raw["http_status"] != 200
+        or type(raw.get("redirect_count")) is not int or raw["redirect_count"] != 0
+        or not isinstance(content_type, str)
+        or content_type.partition(";")[0].strip().casefold() != "application/json"
+        or type(raw["content_length"]) is not int
+        or not 1 <= raw["content_length"] <= m.STIBNITE_DOJ_MAX_BYTES
+        or type(raw["semantic_character_count"]) is not int or raw["semantic_character_count"] < 1
+        or not isinstance(content_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", content_sha)
+    ):
+        raise m.MonitoringError("DOJ review identity held.")
+    expected_id = f"fetch-{m._record_hash(source.source_id, raw['fetched_at'], content_sha)[:24]}"
+    if raw["fetch_id"] != expected_id or raw["archive_path"] != f"{source.source_id}/{content_sha}.json":
+        raise m.MonitoringError("DOJ review receipt binding held.")
+    body = m._read_doj_archive(archive, content_sha, expected_length=raw["content_length"])
+    semantic = m.semantic_content(body, content_type, source_id=source.source_id, fetched_at=timestamp)
+    if (
+        m._sha256(semantic.encode("utf-8")) != raw["semantic_sha256"]
+        or len(semantic) != raw["semantic_character_count"]
+    ):
+        raise m.MonitoringError("DOJ review semantic checksum held.")
+    return body, semantic
+
+
+def _is_doj_fetch(fetch: SourceFetch) -> bool:
+    raw = fetch.raw_record if isinstance(fetch.raw_record, dict) else {}
+    return (
+        fetch.source_id == m.STIBNITE_DOJ_SOURCE_ID
+        or fetch.source.url == m.STIBNITE_DOJ_URL
+        or fetch.requested_url == m.STIBNITE_DOJ_URL
+        or fetch.final_url == m.STIBNITE_DOJ_URL
+        or fetch.archive_path.startswith(f"{m.STIBNITE_DOJ_SOURCE_ID}/")
+        or raw.get("source_id") == m.STIBNITE_DOJ_SOURCE_ID
+        or raw.get("requested_url") == m.STIBNITE_DOJ_URL
+        or raw.get("final_url") == m.STIBNITE_DOJ_URL
+        or (
+            isinstance(raw.get("archive_path"), str)
+            and raw["archive_path"].startswith(f"{m.STIBNITE_DOJ_SOURCE_ID}/")
+        )
+    )
+
+
+def _load_doj_evidence_document(fetch: SourceFetch) -> EvidenceDocument:
+    try:
+        monitor = fetch.source.monitor
+        source = m.SourceDefinition(
+            fetch.source_id, monitor.project_id, fetch.source.source_type,
+            fetch.source.owner, fetch.source.url, monitor.refresh_cadence, monitor.parser_strategy,
+            fetch.source.reliability, monitor.active,
+        )
+        fields = (
+            "fetch_id", "source_id", "project_id", "status", "requested_url", "final_url",
+            "http_status", "content_type", "content_length", "content_sha256",
+            "semantic_sha256", "semantic_character_count", "archive_path",
+            "previous_semantic_sha256", "exact_content_changed", "change_kind", "fetched_at",
+        )
+        database = {key: getattr(fetch, key) for key in fields}
+        database["previous_fetch_id"] = fetch.previous_fetch_id or ""
+        root = Path(settings.RADAR_ARCHIVE_ROOT)
+        body, semantic = load_doj_review_evidence(source, fetch.raw_record, database, root)
+        return EvidenceDocument(fetch=fetch, path=root / fetch.archive_path, body=body, semantic_text=semantic)
+    except (SourceMonitor.DoesNotExist, m.MonitoringError, ValueError, TypeError, OverflowError) as exc:
+        raise EvidenceIntegrityError(f"DOJ evidence identity or checksum held for {fetch.fetch_id}.") from exc
 
 
 def _load_evidence_document(fetch: SourceFetch) -> EvidenceDocument:
+    if _is_doj_fetch(fetch):
+        return _load_doj_evidence_document(fetch)
     archive_root = Path(settings.RADAR_ARCHIVE_ROOT).resolve()
     path = (archive_root / fetch.archive_path).resolve()
     if not path.is_relative_to(archive_root) or not path.is_file():
