@@ -5,14 +5,20 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import hashlib
+import html
 import json
+import os
 import re
+import stat
+import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 REGISTRY_SCHEMA_VERSION = "critical-minerals-radar.source-registry.v1"
@@ -42,7 +48,7 @@ SOURCE_TYPES = {
     "local_news",
 }
 REFRESH_CADENCES = {"daily", "weekly", "monthly", "event_driven"}
-PARSER_STRATEGIES = {"html", "rss", "pdf", "sec", "sedar", "manual_review"}
+PARSER_STRATEGIES = {"html", "rss", "pdf", "sec", "sedar", "manual_review", "doj_metadata"}
 SOURCE_ID_PATTERN = re.compile(r"^src-[a-f0-9]{16}$")
 PROJECT_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DEFAULT_USER_AGENT = "CriticalMineralsRadar/0.2 (+https://github.com/brentdec/critical_minerals_radar)"
@@ -55,6 +61,13 @@ HERMOSA_REDIRECT_CHAIN = (
     "https://www.south32hermosa.com/en_us",
 )
 HERMOSA_MARKERS = ("hermosa", "south32", "zinc", "manganese")
+STIBNITE_DOJ_URL = (
+    "https://www.justice.gov/api/v1/press_releases.json?"
+    "parameters%5Btitle%5D=%22Idaho%20Gold%20Mine%22&fields=date,title,url,uuid"
+    "&sort=created&direction=DESC&pagesize=20&page=0"
+)
+STIBNITE_DOJ_SOURCE_ID = "src-c8704b2564ee7379"
+STIBNITE_DOJ_MAX_BYTES = 1024 * 1024
 
 
 class MonitoringError(RuntimeError):
@@ -83,6 +96,7 @@ class FetchedDocument:
     content_type: str
     etag: str
     last_modified: str
+    redirect_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +125,126 @@ class _HermosaRedirectGuard(HTTPRedirectHandler):
             raise MonitoringError("Hermosa canonical redirect held.")
         self.hops += 1
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _DOJNoRedirect(HTTPRedirectHandler):
+    """Refuse every redirect before a second source HTTP request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise MonitoringError("Stibnite DOJ redirect held.")
+
+
+def _stibnite_doj_identity(source: SourceDefinition) -> bool:
+    if (
+        source.source_id != STIBNITE_DOJ_SOURCE_ID and source.url != STIBNITE_DOJ_URL
+        and source.parser_strategy != "doj_metadata"
+    ):
+        return False
+    if (
+        source.source_id != STIBNITE_DOJ_SOURCE_ID
+        or source.url != STIBNITE_DOJ_URL
+        or source.project_id != "stibnite"
+        or source.parser_strategy != "doj_metadata"
+        or source.source_type != "agency_page"
+        or source.owner != "U.S. Department of Justice"
+        or source.refresh_cadence != "weekly"
+    ):
+        raise MonitoringError("Stibnite DOJ source definition held.")
+    return True
+
+
+def _doj_unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key.")
+        result[key] = value
+    return result
+
+
+def _doj_reject_constant(value):
+    raise ValueError("Nonfinite JSON constant.")
+
+
+def _stibnite_doj_semantic(
+    body: bytes, content_type: str, *, fetched_at: dt.datetime | None = None,
+) -> str:
+    """Normalize only this title-filtered publication index, not project events."""
+    if content_type.partition(";")[0].strip().casefold() != "application/json":
+        raise MonitoringError("Stibnite DOJ content type held.")
+    if not body or len(body) > STIBNITE_DOJ_MAX_BYTES:
+        raise MonitoringError("Stibnite DOJ body size held.")
+    try:
+        payload = json.loads(
+            body.decode("utf-8"), object_pairs_hook=_doj_unique_object, parse_constant=_doj_reject_constant,
+        )
+        if not isinstance(payload, dict) or set(payload) != {"metadata", "results"}:
+            raise ValueError("Invalid result envelope.")
+        metadata = payload["metadata"]
+        rows = payload["results"]
+        if not isinstance(metadata, dict) or not {"responseInfo", "resultset"} <= set(metadata) or (
+            set(metadata) - {"responseInfo", "resultset", "executionTime"}
+        ):
+            raise ValueError("Invalid metadata.")
+        if "executionTime" in metadata and (
+            type(metadata["executionTime"]) not in {int, float} or not 0 <= metadata["executionTime"] <= 300
+        ):
+            raise ValueError("Invalid execution time.")
+        info, page = metadata["responseInfo"], metadata["resultset"]
+        if (
+            not isinstance(info, dict) or set(info) != {"status"} or type(info["status"]) is not int
+            or info["status"] != 200 or not isinstance(page, dict)
+            or set(page) != {"count", "pagesize", "page"}
+            or not isinstance(rows, list) or len(rows) > 20
+            or type(page["page"]) is not int or page["page"] != 0
+            or type(page["pagesize"]) not in {str, int} or str(page["pagesize"]) != "20"
+            or type(page["count"]) not in {str, int} or str(page["count"]) != str(len(rows))
+        ):
+            raise ValueError("Status or pagination held.")
+        seen = set()
+        seen_urls = set()
+        normalized = []
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {"date", "title", "url", "uuid"}:
+                raise ValueError("Invalid row shape.")
+            date, title, url, ident = (row[key] for key in ("date", "title", "url", "uuid"))
+            if not all(isinstance(value, str) for value in (date, title, url, ident)):
+                raise ValueError("Invalid row field type.")
+            if not re.fullmatch(r"[0-9]{10}", date):
+                raise ValueError("Invalid publication timestamp.")
+            published = dt.datetime.fromtimestamp(int(date), dt.UTC)
+            if published < dt.datetime(1994, 1, 1, tzinfo=dt.UTC) or (
+                fetched_at is not None and published > _aware_utc(fetched_at)
+            ):
+                raise ValueError("Publication date outside acquisition window.")
+            if len(ident) != 36 or str(uuid.UUID(ident)) != ident or not uuid.UUID(ident).int or ident in seen:
+                raise ValueError("Invalid or duplicate publication UUID.")
+            seen.add(ident)
+            title = html.unescape(title)
+            if not 1 <= len(title) <= 500 or title != title.strip() or any(
+                ord(char) < 32 or char in "<>" for char in title
+            ) or "idaho gold mine" not in title.casefold():
+                raise ValueError("Title filter or content held.")
+            parsed = urlsplit(url)
+            if (
+                len(url) > 2048 or parsed.scheme != "https"
+                or parsed.netloc not in {"www.justice.gov", "justice.gov"} or parsed.query or parsed.fragment
+                or not re.fullmatch(r"/opa/pr/[a-z0-9]+(?:-[a-z0-9]+)*", parsed.path)
+                or url != f"https://{parsed.netloc}{parsed.path}"
+            ):
+                raise ValueError("Original DOJ release URL held.")
+            if url in seen_urls:
+                raise ValueError("Duplicate original release URL.")
+            seen_urls.add(url)
+            normalized.append({"date": date, "title": title, "url": url, "uuid": ident})
+        normalized.sort(key=lambda row: (row["date"], row["uuid"]), reverse=True)
+        return json.dumps(
+            {"scope": "DOJ OPA title filter Idaho Gold Mine; page 0 only; metadata, not events",
+             "results": normalized},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        )
+    except (ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError) as exc:
+        raise MonitoringError("Stibnite DOJ metadata identity or shape held.") from exc
 
 
 class _VisibleTextParser(HTMLParser):
@@ -231,7 +365,12 @@ def fetch_document(
     """Fetch one document and retain the exact response bytes and core headers."""
 
     guard = None
+    doj_guard = _stibnite_doj_identity(source)
     open_response = urlopen
+    if doj_guard:
+        if type(timeout) not in {float, int} or not 0 < timeout <= 30:
+            raise MonitoringError("Stibnite DOJ timeout held.")
+        open_response = build_opener(_DOJNoRedirect()).open
     if source.source_id == HERMOSA_SOURCE_ID:
         if (
             source.project_id != "hermosa"
@@ -246,7 +385,9 @@ def fetch_document(
         source.url,
         headers={
             "User-Agent": user_agent,
-            "Accept": "text/html,application/xhtml+xml,application/pdf,application/json;q=0.9,*/*;q=0.8",
+            "Accept": "application/json" if doj_guard else (
+                "text/html,application/xhtml+xml,application/pdf,application/json;q=0.9,*/*;q=0.8"
+            ),
         },
     )
     try:
@@ -257,7 +398,16 @@ def fetch_document(
                 or str(response.url) != HERMOSA_REDIRECT_CHAIN[-1]
             ):
                 raise MonitoringError("Hermosa canonical response held.")
-            body = response.read(MAX_SOURCE_BYTES + 1)
+            if doj_guard and (
+                int(response.status) != 200 or str(response.url) != STIBNITE_DOJ_URL
+                or response.headers.get("Content-Type", "").partition(";")[0].strip().casefold()
+                != "application/json"
+            ):
+                raise MonitoringError("Stibnite DOJ response held.")
+            body = response.read((STIBNITE_DOJ_MAX_BYTES if doj_guard else MAX_SOURCE_BYTES) + 1)
+            if doj_guard:
+                fetched_at = _aware_utc(fetched_at)
+                _stibnite_doj_semantic(body, response.headers.get("Content-Type", ""), fetched_at=fetched_at)
             if len(body) > MAX_SOURCE_BYTES:
                 raise MonitoringError(f"Source {source.source_id} exceeds the {MAX_SOURCE_BYTES}-byte limit.")
             headers = response.headers
@@ -276,8 +426,11 @@ def fetch_document(
                 content_type=headers.get("Content-Type", "application/octet-stream"),
                 etag=headers.get("ETag", ""),
                 last_modified=headers.get("Last-Modified", ""),
+                redirect_count=0 if doj_guard else None,
             )
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        if doj_guard:
+            raise MonitoringError("Stibnite DOJ fetch failed.") from exc
         raise MonitoringError(f"Fetch failed for {source.source_id}: {exc}") from exc
 
 
@@ -293,14 +446,26 @@ def record_observation(
     state = Path(state_root)
     archive = Path(archive_root)
     exact_sha256 = _sha256(document.body)
-    semantic_text = semantic_content(document.body, document.content_type)
+    doj_guard = _stibnite_doj_identity(source)
+    if doj_guard and (
+        type(document.http_status) is not int or document.http_status != 200
+        or document.final_url != STIBNITE_DOJ_URL
+        or type(document.redirect_count) is not int or document.redirect_count != 0
+    ):
+        raise MonitoringError("Stibnite DOJ observation identity held.")
+    semantic_text = semantic_content(
+        document.body, document.content_type, source_id=source.source_id, fetched_at=document.fetched_at,
+    )
     semantic_sha256 = _sha256(semantic_text.encode("utf-8"))
     fetched_at = _timestamp(document.fetched_at)
     fetch_id = f"fetch-{_record_hash(source.source_id, fetched_at, exact_sha256)[:24]}"
-    extension = _archive_extension(document.content_type)
+    extension = "json" if doj_guard else _archive_extension(document.content_type)
     archive_relative = Path(source.source_id) / f"{exact_sha256}.{extension}"
     archive_path = archive / archive_relative
-    _write_immutable_bytes(archive_path, document.body)
+    if doj_guard:
+        _write_doj_archive(archive, exact_sha256, document.body)
+    else:
+        _write_immutable_bytes(archive_path, document.body)
 
     prior = _latest_successful_fetch(state, source.source_id, before=(fetched_at, fetch_id))
     previous_semantic = str(prior.get("semantic_sha256", "")) if prior else ""
@@ -334,6 +499,8 @@ def record_observation(
         "exact_content_changed": bool(prior and prior.get("content_sha256") != exact_sha256),
         "change_kind": change_kind,
     }
+    if doj_guard:
+        fetch_record["redirect_count"] = 0
     fetch_path = state / "fetches" / source.source_id / f"{fetch_id}.json"
     fetch_created = _write_immutable_json(fetch_path, fetch_record)
 
@@ -351,7 +518,10 @@ def record_observation(
             "source_id": source.source_id,
             "detected_at": fetched_at,
             "status": "pending_analyst_review",
-            "change_summary": "Visible source content changed; analyst classification is required.",
+            "change_summary": (
+                "DOJ title-filtered publication index changed; verify original releases before classification."
+                if doj_guard else "Visible source content changed; analyst classification is required."
+            ),
             "source": {
                 "url": source.url,
                 "owner": source.owner,
@@ -468,11 +638,146 @@ def verify_evidence(candidate: dict[str, Any], archive_root: Path | str) -> None
     for label in ("previous", "current"):
         relative = str(evidence.get(f"{label}_archive_path", ""))
         expected = str(evidence.get(f"{label}_content_sha256", ""))
+        source = candidate.get("source")
+        is_doj_candidate = (
+            candidate.get("source_id") == STIBNITE_DOJ_SOURCE_ID
+            or relative.startswith(f"{STIBNITE_DOJ_SOURCE_ID}/")
+            or (isinstance(source, dict) and source.get("url") == STIBNITE_DOJ_URL)
+        )
+        if is_doj_candidate:
+            filename = _doj_archive_filename(expected)
+            if (
+                candidate.get("source_id") != STIBNITE_DOJ_SOURCE_ID
+                or relative != f"{STIBNITE_DOJ_SOURCE_ID}/{filename}"
+            ):
+                raise MonitoringError("DOJ candidate archive identity held.")
+            _read_doj_archive(archive, expected)
+            continue
         path = archive / relative
         if not relative or not path.is_file():
             raise MonitoringError(f"Candidate evidence file is missing: {relative!r}.")
         if _sha256(path.read_bytes()) != expected:
             raise MonitoringError(f"Candidate evidence checksum failed: {relative}.")
+
+
+@contextmanager
+def _doj_archive_directory(archive: Path, *, create: bool = False):
+    """Open each real archive directory using no-follow descriptor-relative access."""
+    directory = (archive / STIBNITE_DOJ_SOURCE_ID).absolute()
+    if ".." in directory.parts or not all(
+        hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK")
+    ) or os.open not in os.supports_dir_fd or os.mkdir not in os.supports_dir_fd:
+        raise MonitoringError("DOJ safe archive access unavailable.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = None
+    try:
+        fd = os.open(directory.anchor, flags)
+        for part in directory.parts[1:]:
+            if create:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    except (OSError, NotImplementedError) as exc:
+        raise MonitoringError("DOJ safe archive access held.") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _doj_archive_filename(content_sha: str) -> str:
+    if not isinstance(content_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", content_sha):
+        raise MonitoringError("DOJ archive digest held.")
+    return f"{content_sha}.json"
+
+
+def _read_doj_leaf(directory_fd: int, filename: str, expected_length: int | None = None) -> bytes:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(filename, flags, dir_fd=directory_fd)
+    try:
+        metadata = os.fstat(fd)
+        if (
+            not stat.S_ISREG(metadata.st_mode) or not 1 <= metadata.st_size <= STIBNITE_DOJ_MAX_BYTES
+            or (expected_length is not None and metadata.st_size != expected_length)
+        ):
+            raise MonitoringError("DOJ archive file type or size held.")
+        with os.fdopen(fd, "rb", buffering=0, closefd=False) as handle:
+            body = handle.read(metadata.st_size + 1)
+        if len(body) != metadata.st_size:
+            raise MonitoringError("DOJ archive size changed during read.")
+        return body
+    finally:
+        os.close(fd)
+
+
+def _read_doj_archive(archive: Path, content_sha: str, *, expected_length: int | None = None) -> bytes:
+    filename = _doj_archive_filename(content_sha)
+    with _doj_archive_directory(archive) as directory_fd:
+        body = _read_doj_leaf(directory_fd, filename, expected_length)
+    if _sha256(body) != content_sha:
+        raise MonitoringError("DOJ archive checksum held.")
+    return body
+
+
+def _write_doj_archive(archive: Path, content_sha: str, body: bytes) -> None:
+    filename = _doj_archive_filename(content_sha)
+    if not 1 <= len(body) <= STIBNITE_DOJ_MAX_BYTES or _sha256(body) != content_sha:
+        raise MonitoringError("DOJ proposed archive held.")
+    with _doj_archive_directory(archive, create=True) as directory_fd:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
+        except FileExistsError:
+            if _read_doj_leaf(directory_fd, filename, len(body)) != body:
+                raise MonitoringError("DOJ immutable archive differs.")
+            return
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as handle:
+                handle.write(body)
+        finally:
+            os.close(fd)
+
+
+def _doj_archived_identity(
+    payload: dict[str, Any], receipt_path: Path, state: Path, registered: dict[str, SourceDefinition],
+) -> dt.datetime:
+    """Check the exact DOJ receipt identity before permitting an archive read."""
+    source_id = payload.get("source_id")
+    content_sha = payload.get("content_sha256")
+    content_type = payload.get("content_type")
+    fetched_at = payload.get("fetched_at")
+    length = payload.get("content_length")
+    if (
+        source_id != STIBNITE_DOJ_SOURCE_ID
+        or source_id not in registered or not _stibnite_doj_identity(registered[source_id])
+        or payload.get("project_id") != "stibnite"
+        or type(payload.get("http_status")) is not int or payload["http_status"] != 200
+        or payload.get("requested_url") != STIBNITE_DOJ_URL
+        or payload.get("final_url") != STIBNITE_DOJ_URL
+        or type(payload.get("redirect_count")) is not int or payload["redirect_count"] != 0
+        or not isinstance(content_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", content_sha)
+        or not isinstance(content_type, str)
+        or content_type.partition(";")[0].strip().casefold() != "application/json"
+        or type(length) is not int or not 1 <= length <= STIBNITE_DOJ_MAX_BYTES
+        or not isinstance(fetched_at, str)
+    ):
+        raise MonitoringError("DOJ archived identity held.")
+    observed_at = dt.datetime.fromisoformat(fetched_at)
+    if observed_at.tzinfo is None or _timestamp(observed_at) != fetched_at:
+        raise MonitoringError("DOJ archived timestamp held.")
+    expected_id = f"fetch-{_record_hash(source_id, fetched_at, content_sha)[:24]}"
+    expected_archive = f"{source_id}/{content_sha}.json"
+    if (
+        payload.get("fetch_id") != expected_id
+        or receipt_path != state / "fetches" / source_id / f"{expected_id}.json"
+        or payload.get("archive_path") != expected_archive
+    ):
+        raise MonitoringError("DOJ archived receipt binding held.")
+    return observed_at
 
 
 def audit_monitoring_state(
@@ -501,16 +806,47 @@ def audit_monitoring_state(
         seen_fetch_ids.add(fetch_id)
         if source_id not in registered:
             audit_errors.append(f"unregistered_fetch_source:{source_id}")
-        archive_path = archive / str(payload.get("archive_path", ""))
-        if not archive_path.is_file():
-            audit_errors.append(f"missing_archive:{fetch_id}")
+        observed_at = None
+        is_doj_receipt = (
+            source_id == STIBNITE_DOJ_SOURCE_ID or path.parent.name == STIBNITE_DOJ_SOURCE_ID
+            or payload.get("requested_url") == STIBNITE_DOJ_URL
+            or payload.get("final_url") == STIBNITE_DOJ_URL
+        )
+        if is_doj_receipt:
+            try:
+                observed_at = _doj_archived_identity(payload, path, state, registered)
+            except (MonitoringError, ValueError, OverflowError):
+                audit_errors.append(f"semantic_invalid:{fetch_id}")
+                fetch_records.append(payload)
+                continue
+        if is_doj_receipt:
+            try:
+                body = _read_doj_archive(
+                    archive, payload["content_sha256"], expected_length=payload["content_length"],
+                )
+                semantic = semantic_content(
+                    body, payload["content_type"], source_id=source_id, fetched_at=observed_at,
+                )
+                if _sha256(semantic.encode("utf-8")) != payload.get("semantic_sha256"):
+                    audit_errors.append(f"semantic_checksum:{fetch_id}")
+            except (MonitoringError, ValueError):
+                audit_errors.append(f"semantic_invalid:{fetch_id}")
         else:
-            body = archive_path.read_bytes()
-            if _sha256(body) != payload.get("content_sha256"):
-                audit_errors.append(f"archive_checksum:{fetch_id}")
-            semantic = semantic_content(body, str(payload.get("content_type", "")))
-            if _sha256(semantic.encode("utf-8")) != payload.get("semantic_sha256"):
-                audit_errors.append(f"semantic_checksum:{fetch_id}")
+            archive_path = archive / str(payload.get("archive_path", ""))
+            if not archive_path.is_file():
+                audit_errors.append(f"missing_archive:{fetch_id}")
+            else:
+                body = archive_path.read_bytes()
+                if _sha256(body) != payload.get("content_sha256"):
+                    audit_errors.append(f"archive_checksum:{fetch_id}")
+                try:
+                    semantic = semantic_content(
+                        body, str(payload.get("content_type", "")), source_id=source_id, fetched_at=observed_at,
+                    )
+                    if _sha256(semantic.encode("utf-8")) != payload.get("semantic_sha256"):
+                        audit_errors.append(f"semantic_checksum:{fetch_id}")
+                except (MonitoringError, ValueError):
+                    audit_errors.append(f"semantic_invalid:{fetch_id}")
         fetch_records.append(payload)
 
     candidate_records: list[dict[str, Any]] = []
@@ -569,8 +905,13 @@ def _latest_successful_fetch(
     return max(candidates, key=lambda row: (row["fetched_at"], row["fetch_id"])) if candidates else None
 
 
-def semantic_content(body: bytes, content_type: str) -> str:
+def semantic_content(
+    body: bytes, content_type: str, *, source_id: str | None = None, fetched_at: dt.datetime | None = None,
+) -> str:
     """Extract stable visible text using the same rules as change detection."""
+
+    if source_id == STIBNITE_DOJ_SOURCE_ID:
+        return _stibnite_doj_semantic(body, content_type, fetched_at=fetched_at)
 
     if "html" not in content_type.casefold():
         return body.decode("utf-8", errors="replace").strip()
