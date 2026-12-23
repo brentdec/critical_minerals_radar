@@ -18,6 +18,7 @@ from django.utils.dateparse import parse_date, parse_datetime
 from apps.events.models import CandidateDecision, ProjectEvent, ProjectSnapshot
 from apps.projects.models import Material, Project, ProjectMaterial, ProjectSignal, ProjectWatchTrigger
 from critical_minerals_radar.events import is_doj_supplemental_record
+from critical_minerals_radar.monitoring import MonitoringError, candidate_projection_snapshot, load_registry
 from critical_minerals_radar.normalization import calculate_priority_score
 
 from ..models import CandidateEvent, ImportRun, ProjectSourceLink, Source, SourceFetch, SourceMonitor
@@ -40,6 +41,18 @@ REQUIRED_PATHS = (
 )
 
 
+def _projection_snapshot(root: Path) -> str:
+    try:
+        definitions = load_registry(
+            root / "data/monitoring/source_registry.csv",
+            canonical_sources_path=root / "data/normalized/sources.csv",
+            canonical_projects_path=root / "data/normalized/projects.csv",
+        )
+        return candidate_projection_snapshot(definitions, state_root=root / "data/monitoring")
+    except (MonitoringError, OSError, ValueError):
+        raise BootstrapDataError("Receipt/candidate projection held; reconcile evidence before import.") from None
+
+
 def bootstrap_repository(*, root: Path | None = None, dry_run: bool = False) -> dict[str, int]:
     """Import preserved repository state without changing source files."""
 
@@ -55,6 +68,7 @@ def bootstrap_repository(*, root: Path | None = None, dry_run: bool = False) -> 
 
     try:
         with transaction.atomic():
+            projection_before = _projection_snapshot(repository_root)
             _import_projects(repository_root, counts)
             _import_sources(repository_root, counts)
             _import_source_links(repository_root, counts)
@@ -65,6 +79,8 @@ def bootstrap_repository(*, root: Path | None = None, dry_run: bool = False) -> 
             _import_decisions(repository_root, counts)
             _reconcile_project_state(repository_root)
             _import_snapshots(repository_root, counts)
+            if _projection_snapshot(repository_root) != projection_before:
+                raise BootstrapDataError("Receipt/candidate projection changed during import; transaction held.")
             if dry_run:
                 transaction.set_rollback(True)
     except Exception as exc:
