@@ -106,6 +106,7 @@ class ObservationOutcome:
     candidate_id: str | None
     fetch_created: bool
     candidate_created: bool
+    reconciled_candidates: int = 0
 
 
 class _HermosaRedirectGuard(HTTPRedirectHandler):
@@ -434,17 +435,283 @@ def fetch_document(
         raise MonitoringError(f"Fetch failed for {source.source_id}: {exc}") from exc
 
 
-def record_observation(
-    source: SourceDefinition,
-    document: FetchedDocument,
-    *,
-    state_root: Path | str,
-    archive_root: Path | str,
-) -> ObservationOutcome:
-    """Archive one fetch and create at most one candidate for a semantic change."""
+@contextmanager
+def _source_writer_lease(state: Path, source: SourceDefinition):
+    """One nonblocking POSIX file lease; deployment must verify shared-storage locking."""
+    if not SOURCE_ID_PATTERN.fullmatch(source.source_id):
+        raise MonitoringError("Source writer identity held.")
+    try:
+        import fcntl  # POSIX-only writer; unsupported platforms must fail closed.
+    except ImportError as exc:
+        raise MonitoringError("Source writer lease unavailable.") from exc
+    directory = state / "writer_leases"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if directory.is_symlink():
+            raise MonitoringError("Source writer lease directory held.")
+        fd = os.open(directory / source.source_id, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as exc:
+        raise MonitoringError("Source writer lease access held.") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise MonitoringError("Source writer lease type held.")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise MonitoringError("Source writer already active.") from exc
+        yield
+    finally:
+        os.close(fd)
 
+
+def _candidate_for_receipts(source, prior, current):
+    evidence_keys = ("fetch_id", "archive_path", "content_sha256", "semantic_sha256")
+    previous_semantic = prior["semantic_sha256"]
+    semantic_sha256 = current["semantic_sha256"]
+    candidate_id = "candidate-" + _record_hash(source.source_id, previous_semantic, semantic_sha256)[:24]
+    return {
+        "schema_version": CANDIDATE_SCHEMA_VERSION,
+        "candidate_id": candidate_id,
+        "project_id": source.project_id,
+        "source_id": source.source_id,
+        "detected_at": current["fetched_at"],
+        "status": "pending_analyst_review",
+        "change_summary": (
+            "DOJ title-filtered publication index changed; verify original releases before classification."
+            if _stibnite_doj_identity(source) else "Visible source content changed; analyst classification is required."
+        ),
+        "source": {
+            "url": source.url,
+            "owner": source.owner,
+            "source_type": source.source_type,
+            "reliability": source.reliability,
+        },
+        "evidence": {
+            **{f"previous_{key}": prior[key] for key in evidence_keys},
+            **{f"current_{key}": current[key] for key in evidence_keys},
+        },
+    }
+
+
+MAX_SOURCE_RECEIPTS = 4096
+MAX_RECEIPT_BYTES = 64 * 1024
+
+
+def _read_bounded_receipt_bytes(path):
+    """Read only no-follow regular receipt leaves, under a fixed cap."""
+    absolute = Path(path).absolute()
+    if ".." in absolute.parts or not all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK")):
+        raise MonitoringError("Source receipt safe access unavailable.")
+    directory_fd = None
+    leaf_fd = None
+    try:
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory_fd = os.open(absolute.anchor, directory_flags)
+        for part in absolute.parts[1:-1]:
+            child = os.open(part, directory_flags, dir_fd=directory_fd)
+            os.close(directory_fd)
+            directory_fd = child
+        leaf_fd = os.open(
+            absolute.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd,
+        )
+        metadata = os.fstat(leaf_fd)
+        if not stat.S_ISREG(metadata.st_mode) or not 1 <= metadata.st_size <= MAX_RECEIPT_BYTES:
+            raise MonitoringError("Source receipt type or size held.")
+        with os.fdopen(leaf_fd, "rb", buffering=0, closefd=False) as handle:
+            raw = handle.read(MAX_RECEIPT_BYTES + 1)
+        if len(raw) != metadata.st_size or len(raw) > MAX_RECEIPT_BYTES:
+            raise MonitoringError("Source receipt size changed during read.")
+        return raw
+    except (OSError, NotImplementedError) as exc:
+        raise MonitoringError("Source receipt safe access held.") from exc
+    finally:
+        if leaf_fd is not None:
+            os.close(leaf_fd)
+        if directory_fd is not None:
+            os.close(directory_fd)
+
+
+def _decode_receipt_record(raw):
+    try:
+        payload = json.loads(raw, object_pairs_hook=_doj_unique_object, parse_constant=_doj_reject_constant)
+    except ValueError as exc:
+        raise MonitoringError("Source receipt unreadable.") from exc
+    if not isinstance(payload, dict):
+        raise MonitoringError("Source receipt format held.")
+    return payload
+
+
+def _read_receipt_record(path):
+    return _decode_receipt_record(_read_bounded_receipt_bytes(path))
+
+
+def _source_receipt_chain(state, source):
+    directory = state / "fetches" / source.source_id
+    if directory.is_symlink():
+        raise MonitoringError("Source receipt directory held.")
+    rows = []
+    for path in directory.glob("fetch-*.json"):
+        if len(rows) >= MAX_SOURCE_RECEIPTS:
+            raise MonitoringError("Source receipt reconciliation bound exceeded.")
+        if not re.fullmatch(r"fetch-[0-9a-f]{24}\.json", path.name):
+            raise MonitoringError("Source receipt filename held.")
+        row = _read_receipt_record(path)
+        try:
+            if _stibnite_doj_identity(source):
+                _doj_archived_identity(row, path, state, {source.source_id: source})
+            timestamp = _timestamp(dt.datetime.fromisoformat(row["fetched_at"]))
+            exact = row["content_sha256"]
+            semantic = row["semantic_sha256"]
+            if not isinstance(row["content_type"], str):
+                raise MonitoringError("Source receipt media type held.")
+            extension = "json" if _stibnite_doj_identity(source) else _archive_extension(row["content_type"])
+            expected = "fetch-" + _record_hash(source.source_id, timestamp, exact)[:24]
+            if (
+                row["schema_version"] != FETCH_SCHEMA_VERSION or row["status"] != "success"
+                or row["source_id"] != source.source_id or row["project_id"] != source.project_id
+                or row["requested_url"] != source.url or row["fetched_at"] != timestamp
+                or not re.fullmatch(r"[0-9a-f]{64}", exact) or not re.fullmatch(r"[0-9a-f]{64}", semantic)
+                or row["fetch_id"] != expected or path.name != expected + ".json"
+                or row["archive_path"] != f"{source.source_id}/{exact}.{extension}"
+                or type(row["http_status"]) is not int or not 200 <= row["http_status"] < 300
+                or type(row["content_length"]) is not int or not 0 <= row["content_length"] <= MAX_SOURCE_BYTES
+            ):
+                raise MonitoringError("Source receipt identity held.")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise MonitoringError("Source receipt shape held.") from exc
+        rows.append(row)
+    rows.sort(key=lambda row: row["fetched_at"])
+    prior = None
+    for row in rows:
+        expected_kind = "baseline" if prior is None else (
+            "unchanged" if prior["semantic_sha256"] == row["semantic_sha256"] else "changed"
+        )
+        if (
+            prior is not None and prior["fetched_at"] >= row["fetched_at"]
+            or row.get("previous_fetch_id") != (prior["fetch_id"] if prior else "")
+            or row.get("previous_semantic_sha256") != (prior["semantic_sha256"] if prior else "")
+            or row.get("change_kind") != expected_kind
+            or row.get("exact_content_changed") is not bool(prior and prior["content_sha256"] != row["content_sha256"])
+        ):
+            raise MonitoringError("Source receipt chain held.")
+        prior = row
+    return rows
+
+
+def _verify_reconciliation_body(archive, source, row):
+    if _stibnite_doj_identity(source):
+        body = _read_doj_archive(archive, row["content_sha256"], expected_length=row["content_length"])
+        if (
+            type(row.get("redirect_count")) is not int or row["redirect_count"] != 0
+            or row.get("final_url") != source.url
+        ):
+            raise MonitoringError("DOJ receipt identity held.")
+    else:
+        path = archive / row["archive_path"]
+        if (
+            path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+            or path.stat().st_size != row["content_length"]
+        ):
+            raise MonitoringError("Source archive size or type held.")
+        body = path.read_bytes()
+        if len(body) != row["content_length"] or _sha256(body) != row["content_sha256"]:
+            raise MonitoringError("Source archive checksum held.")
+    semantic = semantic_content(
+        body, row["content_type"], source_id=source.source_id,
+        fetched_at=dt.datetime.fromisoformat(row["fetched_at"]),
+    )
+    if _sha256(semantic.encode("utf-8")) != row["semantic_sha256"]:
+        raise MonitoringError("Source semantic archive checksum held.")
+
+
+def _reconcile_source_candidates(state, archive, source, *, repair):
+    """Deterministically recover missing candidates; audit mode never writes."""
+    rows = _source_receipt_chain(state, source)
+    expected = {}
+    repaired = 0
+    for prior, current in zip(rows, rows[1:], strict=False):
+        if current["change_kind"] != "changed":
+            continue
+        candidate = _candidate_for_receipts(source, prior, current)
+        candidate_id = candidate["candidate_id"]
+        if candidate_id in expected:
+            continue  # Preserve the first exact candidate for each semantic transition.
+        expected[candidate_id] = candidate
+        path = state / "candidates" / f"{candidate_id}.json"
+        if path.exists() or path.is_symlink():
+            if _read_bounded_receipt_bytes(path) != _json_bytes(candidate):
+                raise MonitoringError("Source candidate identity held.")
+            continue
+        if not repair:
+            raise MonitoringError("Source candidate missing for committed receipt.")
+        decision_path = state / "decisions" / f"{candidate_id}.json"
+        if decision_path.exists() or decision_path.is_symlink():
+            raise MonitoringError("Missing source candidate has an existing decision; operator review required.")
+        _verify_reconciliation_body(archive, source, prior)
+        _verify_reconciliation_body(archive, source, current)
+        repaired += int(_write_immutable_json(path, candidate))
+    return rows, expected, repaired
+
+
+def candidate_projection_snapshot(definitions, *, state_root):
+    """Read-only receipt/candidate pairing fingerprint for a sealed bootstrap snapshot.
+
+    This is independent of source coverage: an intentionally new monitor may not
+    yet have receipts. Existing archived body integrity and external custody
+    remain separate checks performed by the controlling workflow.
+    """
     state = Path(state_root)
-    archive = Path(archive_root)
+    fetches = state / "fetches"
+    candidates = state / "candidates"
+    if fetches.is_symlink() or candidates.is_symlink():
+        raise MonitoringError("Projection snapshot directory held.")
+    expected_receipts = {}
+    expected_candidates = {}
+    contents = []
+    for source in sorted(definitions, key=lambda item: item.source_id):
+        rows, expected, _ = _reconcile_source_candidates(state, Path(), source, repair=False)
+        for row in rows:
+            expected_receipts[f"{source.source_id}/{row['fetch_id']}.json"] = row
+        for candidate_id, candidate in expected.items():
+            expected_candidates[f"{candidate_id}.json"] = candidate
+        contents.append({"definition": asdict(source), "receipts": rows, "candidates": expected})
+    actual_receipts = set()
+    exact_files = []
+    total_bytes = 0
+    for path in fetches.glob("*/fetch-*.json"):
+        relative = path.relative_to(fetches).as_posix()
+        if relative not in expected_receipts or relative in actual_receipts:
+            raise MonitoringError("Projection contains an unbound receipt.")
+        actual_receipts.add(relative)
+        raw = _read_bounded_receipt_bytes(path)
+        if _json_bytes(_decode_receipt_record(raw)) != _json_bytes(expected_receipts[relative]):
+            raise MonitoringError("Projection receipt changed during inventory.")
+        total_bytes += len(raw)
+        if total_bytes > 64 * 1024 * 1024:
+            raise MonitoringError("Projection byte bound exceeded.")
+        exact_files.append((path.relative_to(state).as_posix(), _sha256(raw)))
+    actual_candidates = set()
+    for path in candidates.glob("candidate-*.json"):
+        if path.name not in expected_candidates or path.name in actual_candidates:
+            raise MonitoringError("Projection contains an unbound candidate.")
+        actual_candidates.add(path.name)
+        raw = _read_bounded_receipt_bytes(path)
+        if raw != _json_bytes(expected_candidates[path.name]):
+            raise MonitoringError("Projection candidate changed during inventory.")
+        total_bytes += len(raw)
+        if total_bytes > 64 * 1024 * 1024:
+            raise MonitoringError("Projection byte bound exceeded.")
+        exact_files.append((path.relative_to(state).as_posix(), _sha256(raw)))
+    if actual_receipts != set(expected_receipts) or actual_candidates != set(expected_candidates):
+        raise MonitoringError("Projection receipt and candidate snapshot held.")
+    return _sha256(_json_bytes({"records": contents, "exact_files": sorted(exact_files)}))
+
+
+def _observation_hashes(source, document):
+    if type(document.http_status) is not int or not 200 <= document.http_status < 300 or (
+        len(document.body) > MAX_SOURCE_BYTES
+    ):
+        raise MonitoringError("Source observation status or length held.")
     exact_sha256 = _sha256(document.body)
     doj_guard = _stibnite_doj_identity(source)
     if doj_guard and (
@@ -457,17 +724,48 @@ def record_observation(
         document.body, document.content_type, source_id=source.source_id, fetched_at=document.fetched_at,
     )
     semantic_sha256 = _sha256(semantic_text.encode("utf-8"))
+    return exact_sha256, semantic_sha256, semantic_text, doj_guard
+
+
+def record_observation(
+    source: SourceDefinition,
+    document: FetchedDocument,
+    *,
+    state_root: Path | str,
+    archive_root: Path | str,
+) -> ObservationOutcome:
+    """Serialize recovery and acquisition persistence for one source."""
+    _observation_hashes(source, document)
+    state, archive = Path(state_root), Path(archive_root)
+    with _source_writer_lease(state, source):
+        rows, expected, repaired = _reconcile_source_candidates(state, archive, source, repair=True)
+        return _record_observation(source, document, state, archive, rows, expected, repaired)
+
+
+def _record_observation(source, document, state, archive, rows, expected, repaired):
+    """Persist one reconciled observation, with the receipt preceding its candidate."""
+    exact_sha256, semantic_sha256, semantic_text, doj_guard = _observation_hashes(source, document)
     fetched_at = _timestamp(document.fetched_at)
     fetch_id = f"fetch-{_record_hash(source.source_id, fetched_at, exact_sha256)[:24]}"
     extension = "json" if doj_guard else _archive_extension(document.content_type)
     archive_relative = Path(source.source_id) / f"{exact_sha256}.{extension}"
     archive_path = archive / archive_relative
+    existing = next((index for index, row in enumerate(rows) if row["fetch_id"] == fetch_id), None)
+    if existing is None:
+        if len(rows) >= MAX_SOURCE_RECEIPTS:
+            raise MonitoringError("Source receipt reconciliation bound exceeded.")
+        if rows and fetched_at <= rows[-1]["fetched_at"]:
+            raise MonitoringError("Source conflicting or out-of-order observation held.")
+        prior = rows[-1] if rows else None
+    else:
+        prior = rows[existing - 1] if existing else None
+    if prior is not None:
+        _verify_reconciliation_body(archive, source, prior)
     if doj_guard:
         _write_doj_archive(archive, exact_sha256, document.body)
     else:
         _write_immutable_bytes(archive_path, document.body)
 
-    prior = _latest_successful_fetch(state, source.source_id, before=(fetched_at, fetch_id))
     previous_semantic = str(prior.get("semantic_sha256", "")) if prior else ""
     if prior is None:
         change_kind = "baseline"
@@ -507,40 +805,11 @@ def record_observation(
     candidate_id: str | None = None
     candidate_created = False
     if change_kind == "changed" and prior is not None:
-        candidate_id = (
-            "candidate-"
-            + _record_hash(source.source_id, previous_semantic, semantic_sha256)[:24]
-        )
-        candidate = {
-            "schema_version": CANDIDATE_SCHEMA_VERSION,
-            "candidate_id": candidate_id,
-            "project_id": source.project_id,
-            "source_id": source.source_id,
-            "detected_at": fetched_at,
-            "status": "pending_analyst_review",
-            "change_summary": (
-                "DOJ title-filtered publication index changed; verify original releases before classification."
-                if doj_guard else "Visible source content changed; analyst classification is required."
-            ),
-            "source": {
-                "url": source.url,
-                "owner": source.owner,
-                "source_type": source.source_type,
-                "reliability": source.reliability,
-            },
-            "evidence": {
-                "previous_fetch_id": prior["fetch_id"],
-                "previous_archive_path": prior["archive_path"],
-                "previous_content_sha256": prior["content_sha256"],
-                "previous_semantic_sha256": prior["semantic_sha256"],
-                "current_fetch_id": fetch_id,
-                "current_archive_path": archive_relative.as_posix(),
-                "current_content_sha256": exact_sha256,
-                "current_semantic_sha256": semantic_sha256,
-            },
-        }
-        candidate_path = state / "candidates" / f"{candidate_id}.json"
-        candidate_created = _write_immutable_json(candidate_path, candidate)
+        candidate = _candidate_for_receipts(source, prior, fetch_record)
+        candidate_id = candidate["candidate_id"]
+        if candidate_id not in expected:
+            candidate_path = state / "candidates" / f"{candidate_id}.json"
+            candidate_created = _write_immutable_json(candidate_path, candidate)
 
     return ObservationOutcome(
         fetch_id=fetch_id,
@@ -548,6 +817,7 @@ def record_observation(
         candidate_id=candidate_id,
         fetch_created=fetch_created,
         candidate_created=candidate_created,
+        reconciled_candidates=repaired,
     )
 
 
@@ -574,9 +844,13 @@ def monitor_registry(
         raise MonitoringError(f"Unknown requested source IDs: {unknown}.")
     observations: list[dict[str, Any]] = []
     for source in selected:
+        repaired = 0
         try:
-            document = fetcher(source, fetched_at=run_time, timeout=timeout)
-            outcome = record_observation(source, document, state_root=state_root, archive_root=archive_root)
+            state, archive = Path(state_root), Path(archive_root)
+            with _source_writer_lease(state, source):
+                rows, expected, repaired = _reconcile_source_candidates(state, archive, source, repair=True)
+                document = fetcher(source, fetched_at=run_time, timeout=timeout)
+                outcome = _record_observation(source, document, state, archive, rows, expected, repaired)
             observations.append({"source_id": source.source_id, **asdict(outcome), "error": ""})
         except MonitoringError as exc:
             error_message = str(exc)
@@ -603,6 +877,7 @@ def monitor_registry(
                     "candidate_id": None,
                     "fetch_created": error_created,
                     "candidate_created": False,
+                    "reconciled_candidates": repaired,
                     "error": error_message,
                 }
             )
@@ -616,6 +891,7 @@ def monitor_registry(
         "unchanged": sum(row["change_kind"] == "unchanged" for row in observations),
         "changed": sum(row["change_kind"] == "changed" for row in observations),
         "candidates_created": sum(bool(row["candidate_created"]) for row in observations),
+        "reconciled_candidates": sum(row["reconciled_candidates"] for row in observations),
         "observations": observations,
     }
 
@@ -728,18 +1004,8 @@ def _write_doj_archive(archive: Path, content_sha: str, body: bytes) -> None:
     if not 1 <= len(body) <= STIBNITE_DOJ_MAX_BYTES or _sha256(body) != content_sha:
         raise MonitoringError("DOJ proposed archive held.")
     with _doj_archive_directory(archive, create=True) as directory_fd:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK
-        try:
-            fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
-        except FileExistsError:
-            if _read_doj_leaf(directory_fd, filename, len(body)) != body:
-                raise MonitoringError("DOJ immutable archive differs.")
-            return
-        try:
-            with os.fdopen(fd, "wb", closefd=False) as handle:
-                handle.write(body)
-        finally:
-            os.close(fd)
+        _publish_immutable_leaf(directory_fd, filename, body, _read_doj_leaf)
+
 
 
 def _doj_archived_identity(
@@ -868,6 +1134,14 @@ def audit_monitoring_state(
             audit_errors.append(f"candidate_evidence:{candidate_id}")
         candidate_records.append(candidate)
 
+    for source in registered.values():
+        try:
+            _, expected, _ = _reconcile_source_candidates(state, archive, source, repair=False)
+            for candidate in candidate_records:
+                if candidate.get("source_id") == source.source_id and candidate.get("candidate_id") not in expected:
+                    audit_errors.append(f"unexpected_candidate:{source.source_id}")
+        except (MonitoringError, OSError, ValueError):
+            audit_errors.append(f"source_candidate_reconciliation:{source.source_id}")
     observed_sources = {str(row["source_id"]) for row in fetch_records}
     return {
         "schema_version": REGISTRY_SCHEMA_VERSION,
@@ -879,7 +1153,7 @@ def audit_monitoring_state(
         ),
         "fetch_records": len(fetch_records),
         "fetch_error_records": len(list((state / "fetch_errors").glob("*/error-*.json"))),
-        "archive_files": len([path for path in archive.glob("*/*") if path.is_file()]),
+        "archive_files": sum(path.is_file() and not path.name.startswith(".stage-") for path in archive.glob("*/*")),
         "candidate_records": len(candidate_records),
         "audit_errors": audit_errors,
     }
@@ -934,16 +1208,53 @@ def _archive_extension(content_type: str) -> str:
     return "bin"
 
 
+def _read_immutable_leaf(directory_fd, filename, expected_length):
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != expected_length:
+            raise MonitoringError("Immutable leaf type or length held.")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read(expected_length + 1)
+    finally:
+        os.close(fd)
+
+
+def _publish_immutable_leaf(directory_fd, filename, payload, read_existing):
+    """Publish complete synced bytes atomically, never replace existing evidence."""
+    staged = ".stage-" + uuid.uuid4().hex
+    fd = os.open(
+        staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd,
+    )
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(fd)
+        try:
+            os.link(staged, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
+        except FileExistsError:
+            if read_existing(directory_fd, filename, len(payload)) != payload:
+                raise MonitoringError("Immutable file differs from proposed content.")
+            os.fsync(directory_fd)
+            return False
+        os.fsync(directory_fd)
+        return True
+    finally:
+        os.close(fd)
+        os.unlink(staged, dir_fd=directory_fd)
+
+
 def _write_immutable_bytes(path: Path, payload: bytes) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with path.open("xb") as handle:
-            handle.write(payload)
-        return True
-    except FileExistsError:
-        if path.read_bytes() != payload:
-            raise MonitoringError(f"Immutable file differs from proposed content: {path}.")
-        return False
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return _publish_immutable_leaf(directory_fd, path.name, payload, _read_immutable_leaf)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        raise MonitoringError("Immutable file publication held.") from exc
 
 
 def _write_immutable_json(path: Path, payload: dict[str, Any]) -> bool:
