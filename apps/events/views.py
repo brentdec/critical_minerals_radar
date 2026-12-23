@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 
 from django.contrib import messages
@@ -9,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.ingestion.models import CandidateEvent
+from critical_minerals_radar.monitoring import STIBNITE_DOJ_SOURCE_ID
 
 from .forms import AcceptCandidateForm, RejectCandidateForm
 from .models import CandidateDecision
@@ -17,7 +19,7 @@ from .services.review import (
     ReviewWorkflowError,
     accept_candidate_review,
     compare_candidate_evidence,
-    evidence_archive_path,
+    evidence_archive_document,
     reject_candidate_review,
 )
 
@@ -145,12 +147,14 @@ def reject_candidate(request, candidate_id: str):
 def download_evidence(request, candidate_id: str, version: str):
     candidate = get_object_or_404(_candidate_queryset(), candidate_id=candidate_id)
     try:
-        fetch, path = evidence_archive_path(candidate, version)
+        document = evidence_archive_document(candidate, version)
     except EvidenceIntegrityError as exc:
         return HttpResponse(str(exc), status=409, content_type="text/plain")
+    fetch, path = document.fetch, document.path
     suffix = Path(path).suffix or ".bin"
+    stream = BytesIO(document.body) if fetch.source_id == STIBNITE_DOJ_SOURCE_ID else path.open("rb")
     response = FileResponse(
-        path.open("rb"),
+        stream,
         as_attachment=True,
         filename=f"{candidate.candidate_id}-{version}-{fetch.fetch_id}{suffix}",
         content_type="application/octet-stream",
