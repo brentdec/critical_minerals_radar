@@ -10,7 +10,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .monitoring import MonitoringError, load_candidate, verify_evidence
+from .monitoring import (
+    STIBNITE_DOJ_SOURCE_ID,
+    STIBNITE_DOJ_URL,
+    MonitoringError,
+    load_candidate,
+    verify_evidence,
+)
 from .normalization import (
     TABLE_FIELDS,
     SnapshotIntegrityError,
@@ -88,6 +94,33 @@ class EventStoreError(RuntimeError):
     """Raised when an analyst decision, event, or event snapshot is invalid."""
 
 
+def is_doj_supplemental_record(record: dict[str, Any]) -> bool:
+    """Detect the DOJ title-index lane from source identity or retained evidence markers."""
+    if not isinstance(record, dict):
+        return False
+    source = record.get("source")
+    evidence = record.get("evidence")
+    return (
+        record.get("source_id") == STIBNITE_DOJ_SOURCE_ID
+        or record.get("source_url") == STIBNITE_DOJ_URL
+        or (isinstance(source, dict) and source.get("url") == STIBNITE_DOJ_URL)
+        or (
+            isinstance(evidence, dict) and any(
+                isinstance(evidence.get(key), str) and evidence[key].startswith(f"{STIBNITE_DOJ_SOURCE_ID}/")
+                for key in ("previous_archive_path", "current_archive_path")
+            )
+        )
+    )
+
+
+def _require_original_release_for_event(record: dict[str, Any]) -> None:
+    if is_doj_supplemental_record(record):
+        raise EventStoreError(
+            "DOJ title-index evidence is supplemental; original-release verification is required before "
+            "accepting a project event."
+        )
+
+
 def accept_candidate(
     *,
     state_root: Path | str,
@@ -110,6 +143,7 @@ def accept_candidate(
     """Accept one candidate into an immutable event and decision record."""
 
     candidate = load_candidate(state_root, candidate_id)
+    _require_original_release_for_event(candidate)
     verify_evidence(candidate, archive_root)
     reviewed = _aware_utc(reviewed_at)
     reviewer = _required_text(reviewer, "reviewer")
@@ -232,6 +266,7 @@ def load_events(events_root: Path | str) -> list[dict[str, Any]]:
         event = json.loads(path.read_text(encoding="utf-8"))
         if event.get("schema_version") != EVENT_SCHEMA_VERSION:
             raise EventStoreError(f"Event {path.name} has an unsupported schema.")
+        _require_original_release_for_event(event)
         events.append(event)
     return sorted(events, key=lambda row: (row["event_date"], row["detected_at"], row["event_id"]))
 
@@ -510,6 +545,7 @@ def _source_tier(source_type: str) -> str:
 
 
 def _verify_event_evidence(event: dict[str, Any], archive_root: Path | str) -> None:
+    _require_original_release_for_event(event)
     candidate_shape = {"evidence": event["evidence"]}
     try:
         verify_evidence(candidate_shape, archive_root)

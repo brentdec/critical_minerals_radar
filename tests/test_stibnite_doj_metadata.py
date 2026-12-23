@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from critical_minerals_radar import monitoring as m
+from critical_minerals_radar.events import EventStoreError, accept_candidate, load_events, reject_candidate
 
 
 class StibniteDOJTests(unittest.TestCase):
@@ -312,6 +313,55 @@ class StibniteDOJTests(unittest.TestCase):
             moved_archive.rename(archive)
             self.assertEqual(audit(), "ready")
             self.assertEqual(target.read_bytes(), document.body)
+
+
+    def test_doj_cli_accept_and_file_event_replay_hold(self):
+        previous = m.FetchedDocument(self.body(), self.now, 200, m.STIBNITE_DOJ_URL,
+                                     "application/json", "", "", 0)
+        empty = {"metadata": {
+            "responseInfo": {"status": 200}, "resultset": {"count": "0", "pagesize": "20", "page": 0},
+        }, "results": []}
+        current = replace(previous, body=self.body(empty), fetched_at=self.now + dt.timedelta(days=7))
+        with tempfile.TemporaryDirectory() as root:
+            state, archive, events = Path(root) / "state", Path(root) / "archive", Path(root) / "events"
+            m.record_observation(self.source, previous, state_root=state, archive_root=archive)
+            outcome = m.record_observation(self.source, current, state_root=state, archive_root=archive)
+            candidate_id = outcome.candidate_id
+            self.assertIsNotNone(candidate_id)
+            reviewed = current.fetched_at + dt.timedelta(days=1)
+            with self.assertRaisesRegex(EventStoreError, "original-release verification"):
+                accept_candidate(
+                    state_root=state, events_root=events, archive_root=archive,
+                    canonical_projects_path=Path(root) / "nonexistent.csv",
+                    candidate_id=candidate_id, reviewer="analyst", event_date=reviewed.date(),
+                    event_type="construction_start", direction="positive", severity=5,
+                    summary="Unverified construction", why_it_matters="Unverified interpretation",
+                    confidence="high", stage_after="construction", score_updates={"project_maturity": 5},
+                    reviewed_at=reviewed,
+                )
+            self.assertFalse(events.exists())
+            self.assertFalse((state / "decisions").exists())
+            decision = reject_candidate(
+                state_root=state, archive_root=archive, candidate_id=candidate_id,
+                reviewer="analyst", reason="No material event verified", reviewed_at=reviewed,
+            )
+            self.assertEqual(decision["decision"], "rejected")
+            self.assertFalse(events.exists())
+            events.mkdir()
+            record_path = events / "event-invented.json"
+            candidate = m.load_candidate(state, candidate_id)
+            for marker in (
+                {"source_id": self.source.source_id},
+                {"source_url": self.source.url},
+                {"evidence": candidate["evidence"]},
+            ):
+                record_path.write_text(json.dumps({
+                    "schema_version": "critical-minerals-radar.project-event.v1",
+                    "event_id": "event-invented", "event_date": reviewed.date().isoformat(),
+                    "detected_at": candidate["detected_at"], **marker,
+                }))
+                with self.assertRaisesRegex(EventStoreError, "original-release verification"):
+                    load_events(events)
 
 
 if __name__ == "__main__":

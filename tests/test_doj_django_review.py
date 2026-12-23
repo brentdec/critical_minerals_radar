@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -19,6 +20,12 @@ from apps.events.services.review import (
     reject_candidate_review,
 )
 from apps.ingestion.models import CandidateEvent, Source, SourceFetch, SourceMonitor
+from apps.ingestion.services.bootstrap import (
+    BootstrapDataError,
+    _import_decisions,
+    _import_events,
+    _reconcile_project_state,
+)
 from apps.projects.models import Project
 from critical_minerals_radar import monitoring as m
 from tests import test_stibnite_doj_metadata as fixture_source
@@ -191,3 +198,65 @@ def test_doj_verified_metadata_can_be_rejected_without_event(doj_candidate):
     assert decision.decision == CandidateDecision.Decision.REJECTED
     assert not ProjectEvent.objects.exists()
     assert not SnapshotBatch.objects.exists()
+
+
+def test_doj_bootstrap_event_and_accepted_decision_hold(doj_candidate, tmp_path):
+    root = tmp_path / "import"
+    events = root / "data" / "events"
+    events.mkdir(parents=True)
+    event_path = events / "event-invented.json"
+    record = {
+        "event_id": "event-invented", "candidate_id": doj_candidate.pk,
+        "source_id": doj_candidate.source_id, "source_url": doj_candidate.source.url,
+        "evidence": doj_candidate.evidence,
+    }
+    legacy = Source.objects.create(
+        source_id="src-0000000000000000", url="https://example.test/legacy", source_type="agency_page",
+        owner="Fixture", reliability=5,
+    )
+    masked = {**record, "source_id": legacy.pk, "source_url": legacy.url, "evidence": {}}
+    before = ProjectEvent.objects.count()
+    for event in (record, masked):
+        event_path.write_text(json.dumps(event))
+        counts = Counter()
+        with pytest.raises(BootstrapDataError, match="original-release verification"):
+            _import_events(root, counts)
+        assert counts["project_events"] == 0
+        assert ProjectEvent.objects.count() == before
+    decisions = root / "data" / "monitoring" / "decisions"
+    decisions.mkdir(parents=True)
+    (decisions / f"{doj_candidate.pk}.json").write_text(json.dumps({
+        "candidate_id": doj_candidate.pk, "decision": "accepted",
+    }))
+    with pytest.raises(BootstrapDataError, match="original-release verification"):
+        _import_decisions(root, Counter())
+    assert not CandidateDecision.objects.exists()
+
+
+def test_doj_existing_event_cannot_replay_project_scores(doj_candidate, tmp_path):
+    project = doj_candidate.project
+    before = project.project_maturity
+    reviewed = doj_candidate.detected_at + timedelta(days=1)
+    ProjectEvent.objects.create(
+        event_id="event-invented", candidate=doj_candidate, project=project, source=doj_candidate.source,
+        event_date=timezone.localdate(reviewed), detected_at=doj_candidate.detected_at,
+        reviewed_at=reviewed, reviewer="fixture", event_type="construction_start", direction="positive",
+        severity=5, stage_before=project.current_stage, stage_after="construction",
+        summary="Unverified construction", why_it_matters="Fixture", source_url=doj_candidate.source.url,
+        source_tier="government", confidence="high", score_updates={"project_maturity": 5},
+        evidence=doj_candidate.evidence,
+    )
+    baseline = tmp_path / "data" / "normalized"
+    baseline.mkdir(parents=True)
+    (baseline / "projects.csv").write_text(
+        "project_id,current_stage,stage_confidence,strategic_importance,project_maturity,momentum,"
+        "capital_strength,bottleneck_impact,last_checked_at\n"
+        f"{project.pk},{project.current_stage},{project.stage_confidence},{project.strategic_importance},"
+        f"{project.project_maturity},{project.momentum},{project.capital_strength},"
+        f"{project.bottleneck_impact},{project.last_checked_at.isoformat()}\n"
+    )
+    with pytest.raises(BootstrapDataError, match="original-release verification"):
+        _reconcile_project_state(tmp_path)
+    project.refresh_from_db()
+    assert project.project_maturity == before
+    assert project.current_stage != "construction"
