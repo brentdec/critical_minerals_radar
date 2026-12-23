@@ -17,6 +17,7 @@ from django.utils.dateparse import parse_date, parse_datetime
 
 from apps.events.models import CandidateDecision, ProjectEvent, ProjectSnapshot
 from apps.projects.models import Material, Project, ProjectMaterial, ProjectSignal, ProjectWatchTrigger
+from critical_minerals_radar.events import is_doj_supplemental_record
 from critical_minerals_radar.normalization import calculate_priority_score
 
 from ..models import CandidateEvent, ImportRun, ProjectSourceLink, Source, SourceFetch, SourceMonitor
@@ -271,9 +272,24 @@ def _import_candidates(root: Path, counts: Counter[str]) -> None:
         counts["candidate_events"] += 1
 
 
+def _require_original_release_for_import(record: dict[str, Any], candidate: CandidateEvent | None = None) -> None:
+    """Hold metadata-only DOJ positive event/decision imports and replays."""
+    from apps.events.services.review import _is_doj_candidate
+
+    if is_doj_supplemental_record(record) or (candidate is not None and _is_doj_candidate(candidate)):
+        raise BootstrapDataError("DOJ title-index event held; original-release verification required.")
+
+
+def _import_candidate_reference(candidate_id: str) -> CandidateEvent | None:
+    return CandidateEvent.objects.select_related(
+        "source", "previous_fetch__source", "current_fetch__source",
+    ).filter(candidate_id=candidate_id).first()
+
+
 def _import_events(root: Path, counts: Counter[str]) -> None:
     for path in sorted((root / "data/events").glob("event-*.json")):
         record = _read_json(path)
+        _require_original_release_for_import(record, _import_candidate_reference(record["candidate_id"]))
         _immutable_upsert(
             ProjectEvent,
             {"event_id": record["event_id"]},
@@ -307,6 +323,8 @@ def _import_events(root: Path, counts: Counter[str]) -> None:
 def _import_decisions(root: Path, counts: Counter[str]) -> None:
     for path in sorted((root / "data/monitoring/decisions").glob("candidate-*.json")):
         record = _read_json(path)
+        if record["decision"] == CandidateDecision.Decision.ACCEPTED:
+            _require_original_release_for_import(record, _import_candidate_reference(record["candidate_id"]))
         _immutable_upsert(
             CandidateDecision,
             {"decision_id": record["decision_id"]},
@@ -351,10 +369,15 @@ def _reconcile_project_state(root: Path) -> None:
             **{field: int(row[field]) for field in score_fields},
         }
         last_checked_at = _date(row["last_checked_at"])
-        events = ProjectEvent.objects.filter(project=project).order_by(
-            "event_date", "reviewed_at", "event_id"
-        )
+        events = ProjectEvent.objects.filter(project=project).select_related(
+            "candidate__source", "candidate__previous_fetch__source", "candidate__current_fetch__source",
+        ).order_by("event_date", "reviewed_at", "event_id")
         for event in events:
+            _require_original_release_for_import(
+                {"source_id": event.source_id, "source_url": event.source_url, "evidence": event.evidence},
+                event.candidate,
+            )
+            _require_original_release_for_import(event.raw_record)
             if event.stage_after:
                 state["current_stage"] = event.stage_after
                 state["stage_confidence"] = event.confidence
